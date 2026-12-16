@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use cargo_metadata::PackageId;
 use serde::{Deserialize, Serialize};
 
-use super::stamp::Stamped;
 use crate::workspace::Member;
 
 const STATE_FILE: &str = "state.json";
@@ -23,6 +23,20 @@ pub(crate) struct State {
     pub(crate) deleted: BTreeSet<PathBuf>,
     pub(crate) symlinks: BTreeSet<PathBuf>,
     pub(crate) stamp: Option<Stamp>,
+}
+
+/// The packages stamp gave a current modification time, or the whole tree.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stamped {
+    pub(crate) packages: BTreeSet<PackageId>,
+    pub(crate) whole_tree: bool,
+}
+
+impl Stamped {
+    /// Whether stamp gave the package `id` a current modification time.
+    pub(crate) fn covers(&self, id: &PackageId) -> bool {
+        self.whole_tree || self.packages.contains(id)
+    }
 }
 
 /// The instant stamp used, the workspace it saw and what it stamped.

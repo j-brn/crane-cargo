@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Artifact, BuildScript, Message, PackageId};
 
+use super::normalize::normalize;
 use super::state::{Stamp, State};
-use super::{build_script, dep_info, normalize};
+use super::{build_script, dep_info};
 
 const NO_MESSAGES: &str = "no cargo messages were captured; pass --cargo-message-format json-render-diagnostics to nextest or --message-format json-render-diagnostics to cargo";
 const CARGO_REASONS: [&str; 2] = ["compiler-artifact", "build-script-executed"];
@@ -237,7 +238,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::super::stamp::Stamped;
+    use super::super::state::Stamped;
     use super::*;
 
     const HASH: &str = "0123456789abcdef";

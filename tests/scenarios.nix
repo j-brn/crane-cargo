@@ -96,17 +96,8 @@ let
   fixtureArgs = fixture.lib.workspaceArgs pkgs;
   testBase = checks.testBuild;
 
-  editTree = import ./fixture/edit-tree.nix pkgs;
-
   editedWorkspace =
-    edit: args:
-    workspaceWith (
-      args
-      // {
-        src = editTree edit fixtureArgs.src;
-        testSrc = editTree edit fixtureArgs.testSrc;
-      }
-    );
+    edit: args: workspaceWith (args // import ./fixture/edit-sources.nix pkgs edit fixtureArgs);
 
   runsOn =
     {
@@ -150,7 +141,7 @@ let
   main = "crates/app/src/main.rs";
   leafLib = "crates/leaf/src/lib.rs";
   generatedLib = "crates/generated/src/lib.rs";
-  dataList = ''\["alpha.txt", "beta.txt"\]'';
+  inherit (dataDeletion) dataList;
 
   addedTest = expected: ''
     cat >> ${leafLib} <<'EOF'

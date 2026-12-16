@@ -35,35 +35,22 @@ pub(crate) fn changed(members: &[&Member], root: &Path, files: &[String]) -> Cha
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use cargo_metadata::PackageId;
+    use std::path::Path;
 
     use super::{Changed, changed};
     use crate::workspace::Member;
 
-    fn member(name: &str, dir: PathBuf) -> Member {
-        let id = PackageId {
-            repr: name.to_owned(),
-        };
-
-        Member::new(id, name, dir, true)
-    }
-
     fn members(dirs: &[&str]) -> Vec<Member> {
         dirs.iter()
-            .map(|dir| member(&dir.replace('/', "-"), Path::new("/r").join(dir)))
+            .map(|dir| Member::fixture(&dir.replace('/', "-"), Path::new("/r").join(dir), true))
             .collect()
-    }
-
-    fn files(paths: &[&str]) -> Vec<String> {
-        paths.iter().map(|p| (*p).to_owned()).collect()
     }
 
     fn run(members: &[Member], paths: &[&str]) -> Changed {
         let refs: Vec<&Member> = members.iter().collect();
+        let files: Vec<String> = paths.iter().copied().map(String::from).collect();
 
-        changed(&refs, Path::new("/r"), &files(paths))
+        changed(&refs, Path::new("/r"), &files)
     }
 
     #[test]
@@ -94,17 +81,17 @@ mod tests {
     #[test]
     fn the_root_package_is_not_a_member_for_the_mapping() {
         let all = [
-            member("top", PathBuf::from("/r")),
-            member("sub", PathBuf::from("/r/sub")),
+            Member::fixture("top", "/r", true),
+            Member::fixture("sub", "/r/sub", true),
         ];
         let nested: Vec<&Member> = all.iter().filter(|m| m.dir != Path::new("/r")).collect();
 
         let lock = changed(
             &nested,
             Path::new("/r"),
-            &files(&["sub/x.rs", "Cargo.lock"]),
+            &["sub/x.rs", "Cargo.lock"].map(String::from),
         );
-        let inside = changed(&nested, Path::new("/r"), &files(&["sub/x.rs"]));
+        let inside = changed(&nested, Path::new("/r"), &["sub/x.rs"].map(String::from));
 
         assert_eq!(lock, Changed::Workspace);
         assert_eq!(inside, Changed::Filterset("rdeps(=sub)".into()));

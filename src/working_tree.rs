@@ -121,10 +121,6 @@ fn split_nul(output: &[u8]) -> Vec<String> {
 mod tests {
     use super::{seen_by_build, split_nul};
 
-    fn strings(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| (*s).to_owned()).collect()
-    }
-
     #[test]
     fn nul_separated_output_keeps_spaces_and_drops_the_trailing_empty_part() {
         assert_eq!(split_nul(b"a b\0c\0"), ["a b", "c"]);
@@ -133,14 +129,15 @@ mod tests {
 
     #[test]
     fn untracked_scope_is_by_path_component() {
-        let untracked = strings(&[
+        let untracked = [
             "src/new.rs",
             "srcs/x.rs",
             "Cargo.toml",
             "docs/a.png",
             "sub/src/y.rs",
-        ]);
-        let entries = strings(&["src", "Cargo.toml"]);
+        ]
+        .map(String::from);
+        let entries = ["src", "Cargo.toml"].map(String::from);
 
         assert_eq!(
             seen_by_build(&untracked, &entries),
@@ -150,7 +147,7 @@ mod tests {
 
     #[test]
     fn cargo_inputs_count_wherever_they_are() {
-        let untracked = strings(&[
+        let untracked = [
             "other/Cargo.toml",
             "other/Cargo.lock",
             "x/build.rs",
@@ -161,7 +158,8 @@ mod tests {
             "docs/Cargo.toml.bak",
             "notes/build.rs.txt",
             "a/cargo/x",
-        ]);
+        ]
+        .map(String::from);
 
         assert_eq!(
             seen_by_build(&untracked, &[]),

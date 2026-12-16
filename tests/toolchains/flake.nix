@@ -25,10 +25,6 @@
       ...
     }:
     let
-      systems = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
       fixture = (import ../fixture/flake.nix).outputs {
         inherit nixpkgs crane crane-cargo;
       };
@@ -55,22 +51,16 @@
             );
           workspace = workspaceWith { };
 
-          editTree = import ../fixture/edit-tree.nix pkgs;
           baseRun =
             edit: cargoArgs:
             let
-              planned =
-                (workspaceWith {
-                  src = editTree edit args.src;
-                  testSrc = editTree edit args.testSrc;
-                }).plan
-                  {
-                    subcommand = "test";
-                    profile = "dev";
-                    inherit cargoArgs;
-                    doctestArgs = null;
-                    base = workspace.checks.testBuild;
-                  };
+              planned = (workspaceWith (import ../fixture/edit-sources.nix pkgs edit args)).plan {
+                subcommand = "test";
+                profile = "dev";
+                inherit cargoArgs;
+                doctestArgs = null;
+                base = workspace.checks.testBuild;
+              };
             in
             lib.throwIfNot (planned.artifacts.drvPath == workspace.checks.testBuild.drvPath)
               "${name}: the run does not inherit the test build: ${toString planned.notes}"
@@ -93,7 +83,7 @@
         };
     in
     {
-      checks = nixpkgs.lib.genAttrs systems (
+      checks = nixpkgs.lib.genAttrs (nixpkgs.lib.attrNames fixture.checks) (
         system: nixpkgs.lib.concatMapAttrs (checksFor system) toolchains
       );
     };

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 
-use super::normalize;
+use super::normalize::normalize;
 use crate::workspace::Member;
 
 /// Describes the failure when a build script watched a recorded path but did not run after stamp.
@@ -96,11 +96,9 @@ fn watched_paths(output: &str, package_dir: &Path) -> Option<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
     use std::time::Duration;
 
-    use cargo_metadata::PackageId;
-
+    use super::super::fixture::set_mtime;
     use super::*;
 
     const STAMPED_AT_SECS: u64 = 1_000;
@@ -123,10 +121,7 @@ mod tests {
         fs::write(script_dir.join("output"), output).unwrap();
 
         if let Some(secs) = invoked_secs {
-            let stamp = File::create(script_dir.join("invoked.timestamp")).unwrap();
-            stamp
-                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
-                .unwrap();
+            set_mtime(&script_dir.join("invoked.timestamp"), secs);
         }
 
         Script {
@@ -137,11 +132,7 @@ mod tests {
     }
 
     fn failure(script: &Script, recorded: &str) -> Option<String> {
-        let id = PackageId {
-            repr: "nested".to_owned(),
-        };
-        let members = [Member::new(
-            id,
+        let members = [Member::fixture(
             "nested",
             script.package_dir.join("nested"),
             true,
@@ -228,10 +219,7 @@ mod tests {
         }
 
         if let Some(secs) = invoked_secs {
-            let stamp = File::create(run_dir.join("invoked.timestamp")).unwrap();
-            stamp
-                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
-                .unwrap();
+            set_mtime(&run_dir.join("invoked.timestamp"), secs);
         }
 
         Script {

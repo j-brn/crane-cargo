@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::normalize;
+use super::normalize::normalize;
 
 const HASH_LEN: usize = 16;
 

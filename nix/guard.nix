@@ -5,7 +5,7 @@
   cli,
 }:
 let
-  hook = import ./base-hook.nix { inherit pkgs cli; };
+  hook = import ./guard-hook.nix { inherit pkgs cli; };
 
   messageFormat = "--message-format json-render-diagnostics";
   toMessages = ''>"${hook.messages}"'';

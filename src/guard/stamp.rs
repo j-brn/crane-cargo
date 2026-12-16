@@ -1,30 +1,15 @@
-//! The stamp and precondition steps: make cargo see changed sources as newer than the inherited artifacts.
+//! The stamp step: make cargo see changed sources as newer than the inherited artifacts.
 
-use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::SystemTime;
 
-use anyhow::{Context, Result, bail};
-use cargo_metadata::PackageId;
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
-use super::normalize;
-use super::state::{Stamp, State};
+use super::normalize::normalize;
+use super::state::{Stamp, Stamped, State};
 use crate::workspace::{self, Member, Workspace};
-
-// 2000-01-01T00:00:00Z. crane archives artifacts with modification time 1, so a newer one was
-// touched after archiving.
-const OLD_ARTIFACT_CUTOFF_SECS: u64 = 946_684_800;
-const MAX_LISTED_OFFENDERS: usize = 10;
-
-/// The packages stamp gave a current modification time, or the whole tree.
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Stamped {
-    pub(crate) packages: BTreeSet<PackageId>,
-    pub(crate) whole_tree: bool,
-}
 
 impl Stamped {
     fn decide(state: &State, members: &[Member]) -> Self {
@@ -45,11 +30,6 @@ impl Stamped {
         }
 
         stamped
-    }
-
-    /// Whether stamp gave the package `id` a current modification time.
-    pub(crate) fn covers(&self, id: &PackageId) -> bool {
-        self.whole_tree || self.packages.contains(id)
     }
 
     fn apply(
@@ -153,86 +133,17 @@ fn stamp_path(path: &Path, time: SystemTime) -> Result<()> {
         .with_context(|| format!("cannot stamp {}", path.display()))
 }
 
-/// Fails when an inherited artifact is newer than the fixed cutoff, since cargo's freshness cannot be trusted then.
-///
-/// # Errors
-///
-/// Fails when the state file is missing or not stamped, the target directory is missing, or an
-/// artifact is too new.
-pub(crate) fn precondition(state_dir: &Path) -> Result<()> {
-    let state = State::read(state_dir)?;
-    let target_dir = &state.stamp_info()?.target_dir;
-
-    if !target_dir.is_dir() {
-        bail!(
-            "the target directory {} does not exist",
-            target_dir.display()
-        );
-    }
-
-    let recent = recent_artifacts(target_dir)?;
-
-    if recent.is_empty() {
-        return Ok(());
-    }
-
-    let listed: Vec<String> = recent
-        .iter()
-        .take(MAX_LISTED_OFFENDERS)
-        .map(|path| path.display().to_string())
-        .collect();
-
-    bail!(
-        "the inherited artifacts are not older than the stamped sources, so cargo's freshness cannot be trusted; {} files are too new: {}",
-        recent.len(),
-        listed.join(", ")
-    )
-}
-
-fn recent_artifacts(target_dir: &Path) -> Result<Vec<PathBuf>> {
-    let cutoff = UNIX_EPOCH + Duration::from_secs(OLD_ARTIFACT_CUTOFF_SECS);
-    let mut recent = Vec::new();
-
-    for entry in WalkDir::new(target_dir).follow_links(true) {
-        let entry = entry.with_context(|| format!("cannot walk {}", target_dir.display()))?;
-        let name = entry.file_name().to_string_lossy();
-
-        if !entry.file_type().is_file() || (name.starts_with(".cargo") && name.ends_with("lock")) {
-            continue;
-        }
-
-        let modified = entry
-            .metadata()
-            .with_context(|| format!("cannot read the metadata of {}", entry.path().display()))?
-            .modified()
-            .with_context(|| {
-                format!(
-                    "cannot read the modification time of {}",
-                    entry.path().display()
-                )
-            })?;
-
-        if modified > cutoff {
-            recent.push(entry.into_path());
-        }
-    }
-
-    Ok(recent)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{Duration, UNIX_EPOCH};
 
+    use cargo_metadata::PackageId;
+
+    use super::super::fixture::set_mtime;
     use super::*;
-
-    fn member(name: &str, dir: &Path) -> Member {
-        let id = PackageId {
-            repr: name.to_owned(),
-        };
-
-        Member::new(id, name, dir.to_path_buf(), true)
-    }
 
     fn id(name: &str) -> PackageId {
         PackageId {
@@ -242,9 +153,9 @@ mod tests {
 
     fn members() -> Vec<Member> {
         vec![
-            member("root", Path::new("/ws")),
-            member("leaf", Path::new("/ws/crates/leaf")),
-            member("app", Path::new("/ws/crates/app")),
+            Member::fixture("root", Path::new("/ws"), true),
+            Member::fixture("leaf", Path::new("/ws/crates/leaf"), true),
+            Member::fixture("app", Path::new("/ws/crates/app"), true),
         ]
     }
 
@@ -295,13 +206,6 @@ mod tests {
         assert!(Stamped::decide(&state, &members()).whole_tree);
     }
 
-    fn age(path: &Path) {
-        File::open(path)
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(1))
-            .unwrap();
-    }
-
     fn modified(path: &Path) -> SystemTime {
         fs::metadata(path).unwrap().modified().unwrap()
     }
@@ -327,7 +231,7 @@ mod tests {
         }
 
         for path in untouched.iter().chain(&touched).chain([&leaf, top]) {
-            age(path);
+            set_mtime(path, 1);
         }
 
         let stamped = Stamped {
@@ -335,9 +239,9 @@ mod tests {
             whole_tree: false,
         };
         let members = [
-            member("root", top),
-            member("leaf", &leaf),
-            member("app", &top.join("crates/app")),
+            Member::fixture("root", top, true),
+            Member::fixture("leaf", &leaf, true),
+            Member::fixture("app", top.join("crates/app"), true),
         ];
         stamped
             .apply(top, &target, &members, SystemTime::now())
@@ -368,7 +272,7 @@ mod tests {
         let outside = dir.path().join("outside.txt");
         fs::create_dir_all(&top).unwrap();
         fs::write(&outside, "x").unwrap();
-        age(&outside);
+        set_mtime(&outside, 1);
         symlink(&outside, top.join("out")).unwrap();
         symlink("nowhere", top.join("dangling")).unwrap();
         let stamped = Stamped {
@@ -380,76 +284,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(modified(&outside), UNIX_EPOCH + Duration::from_secs(1));
-    }
-
-    fn stamped_state(target: &Path) -> State {
-        State {
-            stamp: Some(Stamp {
-                time: SystemTime::now(),
-                workspace_root: "/ws".into(),
-                target_dir: target.to_path_buf(),
-                members: Vec::new(),
-                stamped: Stamped::default(),
-            }),
-            ..State::default()
-        }
-    }
-
-    fn precondition_in(target: &Path) -> Result<()> {
-        let state_dir = target.parent().unwrap().join("state");
-        stamped_state(target).write(&state_dir)?;
-
-        precondition(&state_dir)
-    }
-
-    fn setup() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target");
-        fs::create_dir_all(&target).unwrap();
-
-        (dir, target)
-    }
-
-    #[test]
-    fn old_files_pass() {
-        let (_dir, target) = setup();
-        fs::write(target.join("a.o"), "x").unwrap();
-        age(&target.join("a.o"));
-
-        precondition_in(&target).unwrap();
-    }
-
-    #[test]
-    fn a_recent_file_fails() {
-        let (_dir, target) = setup();
-        fs::write(target.join("a.o"), "x").unwrap();
-        let error = precondition_in(&target).unwrap_err();
-
-        assert!(format!("{error:#}").contains("a.o"));
-    }
-
-    #[test]
-    fn a_recent_cargo_lock_is_ignored() {
-        let (_dir, target) = setup();
-        fs::write(target.join(".cargo-lock"), "").unwrap();
-
-        precondition_in(&target).unwrap();
-    }
-
-    #[test]
-    fn a_symlink_to_a_recent_file_fails() {
-        let (dir, target) = setup();
-        let outside = dir.path().join("recent.txt");
-        fs::write(&outside, "x").unwrap();
-        symlink(&outside, target.join("link")).unwrap();
-
-        assert!(precondition_in(&target).is_err());
-    }
-
-    #[test]
-    fn a_missing_target_dir_fails() {
-        let (dir, _target) = setup();
-
-        assert!(precondition_in(&dir.path().join("absent")).is_err());
     }
 }

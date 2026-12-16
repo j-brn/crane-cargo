@@ -140,7 +140,14 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
     }
 
     match token.get(..2) {
-        Some(short @ ("-p" | "-F" | "-E" | "-Z" | "-j")) if token.len() > 2 => {
+        // A rejected flag splits too, so the rejection names it.
+        Some(short)
+            if token.len() > 2
+                && match classify(short) {
+                    Ok(class) => class.takes_value(),
+                    Err(_) => true,
+                } =>
+        {
             let value = &token[2..];
 
             (short, Some(value.strip_prefix('=').unwrap_or(value)))
@@ -386,11 +393,7 @@ fn insert_before_separator(args: &mut Vec<String>, items: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use cargo_metadata::PackageId;
-
-    use super::{OwnFlags, Parsed, parse};
+    use super::{OwnFlags, Parsed, classify, parse, split_flag};
     use crate::request::Subcommand;
     use crate::workspace::Member;
 
@@ -402,12 +405,16 @@ mod tests {
         parse(subcommand, &args(list)).expect("arguments are accepted")
     }
 
-    fn member(name: &str, has_library: bool) -> Member {
-        let id = PackageId {
-            repr: name.to_owned(),
-        };
+    #[test]
+    fn only_short_flags_that_take_a_value_split_off_an_attached_one() {
+        for flag in ["-p", "-F", "-E", "-j"] {
+            assert_eq!(split_flag(&format!("{flag}x")), (flag, Some("x")));
+            assert!(classify(flag).unwrap().takes_value());
+        }
 
-        Member::new(id, name, PathBuf::from(name), has_library)
+        assert_eq!(split_flag("-rx"), ("-rx", None));
+        assert_eq!(split_flag("-Zx"), ("-Z", Some("x")));
+        assert_eq!(split_flag("-p=x"), ("-p", Some("x")));
     }
 
     fn rejection(list: &[&str]) -> String {
@@ -585,7 +592,10 @@ mod tests {
 
     #[test]
     fn selection_flags_feed_the_doctest_arguments() {
-        let members = [member("a", true), member("b", true)];
+        let members = [
+            Member::fixture("a", "a", true),
+            Member::fixture("b", "b", true),
+        ];
         let all = [
             "-p",
             "a",
@@ -605,7 +615,7 @@ mod tests {
 
     #[test]
     fn all_is_workspace() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
         let mut result = parsed(Subcommand::Test, &["--all"]);
 
         result.default_package("a");
@@ -616,7 +626,7 @@ mod tests {
 
     #[test]
     fn other_arguments_stay_out_of_the_doctest_arguments() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
         let result = parsed(
             Subcommand::Test,
             &[
@@ -637,7 +647,7 @@ mod tests {
 
     #[test]
     fn narrowing_arguments_skip_the_doctests() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
 
         for list in [
             &["-E", "test(x)"][..],
@@ -668,7 +678,7 @@ mod tests {
 
     #[test]
     fn flags_after_the_separator_do_not_narrow() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
 
         assert!(
             parsed(Subcommand::Test, &["--", "--nocapture", "-q"])
@@ -679,7 +689,7 @@ mod tests {
 
     #[test]
     fn value_flags_pass_through_without_narrowing() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
 
         for list in [
             &["-j", "2"][..],
@@ -708,7 +718,7 @@ mod tests {
 
     #[test]
     fn a_changed_filterset_skips_the_doctests() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
         let mut result = parsed(Subcommand::Test, &["--changed"]);
 
         result.add_filterset("rdeps(=a)");
@@ -753,7 +763,10 @@ mod tests {
 
     #[test]
     fn no_library_in_the_selection_skips_the_doctests() {
-        let members = [member("bin", false), member("lib", true)];
+        let members = [
+            Member::fixture("bin", "bin", false),
+            Member::fixture("lib", "lib", true),
+        ];
 
         assert!(
             parsed(Subcommand::Test, &["-p", "bin"])
@@ -775,7 +788,7 @@ mod tests {
 
     #[test]
     fn working_directory_member_is_selected_without_a_selection_flag() {
-        let members = [member("a", true)];
+        let members = [Member::fixture("a", "a", true)];
         let mut result = parsed(Subcommand::Test, &["--no-fail-fast", "--", "--nocapture"]);
 
         result.default_package("a");

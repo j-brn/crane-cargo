@@ -11,4 +11,4 @@ pkgs.makeSetupHook {
     inherit state messages;
   };
   passthru = { inherit messages; };
-} ./base-hook.sh
+} ./guard-hook.sh

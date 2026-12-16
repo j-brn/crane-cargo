@@ -25,6 +25,15 @@ impl Member {
             has_library,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(name: &str, dir: impl Into<PathBuf>, has_library: bool) -> Self {
+        let id = PackageId {
+            repr: name.to_owned(),
+        };
+
+        Self::new(id, name, dir.into(), has_library)
+    }
 }
 
 /// What `cargo metadata` says about the workspace.
@@ -106,19 +115,9 @@ pub(crate) fn longest_prefix<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use cargo_metadata::PackageId;
+    use std::path::Path;
 
     use super::{Member, Workspace, longest_prefix};
-
-    fn member(name: &str, dir: &str) -> Member {
-        let id = PackageId {
-            repr: name.to_owned(),
-        };
-
-        Member::new(id, name, PathBuf::from(dir), true)
-    }
 
     fn workspace(members: Vec<Member>) -> Workspace {
         Workspace {
@@ -130,7 +129,10 @@ mod tests {
 
     #[test]
     fn longest_directory_wins() {
-        let members = [member("outer", "/r/a"), member("inner", "/r/a/b")];
+        let members = [
+            Member::fixture("outer", "/r/a", true),
+            Member::fixture("inner", "/r/a/b", true),
+        ];
 
         let found = longest_prefix(members.iter(), Path::new("/r/a/b/src/lib.rs"));
 
@@ -139,15 +141,18 @@ mod tests {
 
     #[test]
     fn prefix_is_by_component() {
-        let members = [member("a", "/r/a")];
+        let members = [Member::fixture("a", "/r/a", true)];
 
         assert!(longest_prefix(members.iter(), Path::new("/r/ab/x.rs")).is_none());
     }
 
     #[test]
     fn root_package_is_selected_only_beside_other_members() {
-        let alone = workspace(vec![member("top", "/r")]);
-        let beside = workspace(vec![member("top", "/r"), member("sub", "/r/sub")]);
+        let alone = workspace(vec![Member::fixture("top", "/r", true)]);
+        let beside = workspace(vec![
+            Member::fixture("top", "/r", true),
+            Member::fixture("sub", "/r/sub", true),
+        ]);
 
         assert!(alone.member_at(Path::new("/r")).is_none());
         assert!(alone.member_at(Path::new("/r/src")).is_none());
@@ -165,7 +170,10 @@ mod tests {
 
     #[test]
     fn nested_members_leave_out_the_root_package() {
-        let beside = workspace(vec![member("top", "/r"), member("sub", "/r/sub")]);
+        let beside = workspace(vec![
+            Member::fixture("top", "/r", true),
+            Member::fixture("sub", "/r/sub", true),
+        ]);
 
         let names: Vec<_> = beside
             .nested_members()
