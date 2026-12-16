@@ -1,21 +1,13 @@
-//! Cargo's argument list: own flags, profile flags, rejected flags and the
-//! arguments that decide whether the doctests run.
+//! Cargo's argument list: profile flags, rejected flags and the arguments that
+//! decide whether the doctests run.
 
 use std::slice::Iter;
 
 use anyhow::{Context, Result, bail};
 
+use crate::cli::own_flag;
 use crate::request::{self, Subcommand};
 use crate::workspace::Member;
-
-/// The flags that belong to `crane-cargo` itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct OwnFlags {
-    pub(crate) base: Option<String>,
-    pub(crate) changed: bool,
-    pub(crate) rerun: bool,
-    pub(crate) add_untracked: bool,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Selection {
@@ -28,7 +20,6 @@ struct Selection {
 /// A call's arguments, sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Parsed {
-    pub(crate) own: OwnFlags,
     pub(crate) profile: String,
     pub(crate) cargo_args: Vec<String>,
     selection: Selection,
@@ -39,15 +30,7 @@ pub(crate) struct Parsed {
     has_no_tests: bool,
 }
 
-enum OwnFlag {
-    Base,
-    Changed,
-    Rerun,
-    AddUntracked,
-}
-
 enum Class {
-    Own(OwnFlag),
     Profile,
     Release,
     Package,
@@ -66,8 +49,7 @@ impl Class {
     fn takes_value(&self) -> bool {
         matches!(
             self,
-            Self::Own(OwnFlag::Base)
-                | Self::Profile
+            Self::Profile
                 | Self::Package
                 | Self::Exclude
                 | Self::SelectionValue
@@ -79,10 +61,6 @@ impl Class {
 
     fn from_flag(name: &str) -> Result<Self> {
         let class = match name {
-            "--base" => Self::Own(OwnFlag::Base),
-            "--changed" => Self::Own(OwnFlag::Changed),
-            "--rerun" => Self::Own(OwnFlag::Rerun),
-            "--add-untracked" => Self::Own(OwnFlag::AddUntracked),
             "--release" | "-r" => Self::Release,
             "--profile" => Self::Profile,
             "-p" | "--package" => Self::Package,
@@ -180,16 +158,16 @@ fn take_value(
 }
 
 impl Parsed {
-    /// Sorts the arguments after the subcommand. Own flags count anywhere before a
-    /// literal `--`; everything from it on belongs to the cargo tool.
+    /// Sorts the cargo arguments, which follow the own flags. Everything from a
+    /// literal `--` on belongs to the cargo tool.
     ///
     /// # Errors
     ///
-    /// Fails on a rejected flag, an own flag the subcommand does not have, a flag
-    /// without its value or with one it does not take, and an invalid profile.
+    /// Fails on an own flag after the first cargo argument or one the
+    /// subcommand does not take, a rejected flag, a flag without its value or
+    /// with one it does not take, and an invalid profile.
     pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Self> {
         let mut parsed = Self {
-            own: OwnFlags::default(),
             profile: String::new(),
             cargo_args: Vec::new(),
             selection: Selection::default(),
@@ -211,6 +189,13 @@ impl Parsed {
             }
 
             let (name, attached) = split_flag(token);
+
+            match own_flag(subcommand, name) {
+                Some(true) => bail!("{name} must come before the first cargo argument"),
+                Some(false) => bail!("{} does not take {name}", subcommand.name()),
+                None => {}
+            }
+
             let class = Class::from_flag(name)?;
 
             if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
@@ -221,24 +206,16 @@ impl Parsed {
             let value = take_value(&class, name, attached, &mut tokens, &mut raw)?;
 
             parsed.has_no_tests |= name == "--no-tests";
-            parsed.apply(subcommand, token, class, value, raw)?;
+            parsed.apply(token, class, value, raw);
         }
 
         parsed.finish()
     }
 
-    fn apply(
-        &mut self,
-        subcommand: Subcommand,
-        token: &str,
-        class: Class,
-        value: Option<String>,
-        raw: Vec<String>,
-    ) -> Result<()> {
+    fn apply(&mut self, token: &str, class: Class, value: Option<String>, raw: Vec<String>) {
         let text = value.unwrap_or_default();
 
         match class {
-            Class::Own(own) => return self.set_own(subcommand, &own, token, text),
             Class::Profile => self.named_profile = Some(text),
             Class::Release => self.release = true,
             Class::Package => self.select(raw, |s| &mut s.packages, text),
@@ -263,40 +240,6 @@ impl Parsed {
                 self.cargo_args.extend(raw);
             }
         }
-
-        Ok(())
-    }
-
-    fn set_own(
-        &mut self,
-        subcommand: Subcommand,
-        own: &OwnFlag,
-        token: &str,
-        text: String,
-    ) -> Result<()> {
-        let allowed = match own {
-            OwnFlag::Base | OwnFlag::AddUntracked => true,
-            OwnFlag::Changed => subcommand == Subcommand::Test,
-            OwnFlag::Rerun => subcommand != Subcommand::Build,
-        };
-
-        if !allowed {
-            let name = token.split('=').next().unwrap_or(token);
-
-            bail!("{} does not take {name}", subcommand.name());
-        }
-
-        match own {
-            OwnFlag::Base if text.starts_with('-') => {
-                bail!("--base needs a revision, not {text:?}")
-            }
-            OwnFlag::Base => self.own.base = Some(text),
-            OwnFlag::Changed => self.own.changed = true,
-            OwnFlag::Rerun => self.own.rerun = true,
-            OwnFlag::AddUntracked => self.own.add_untracked = true,
-        }
-
-        Ok(())
     }
 
     fn select(
@@ -329,10 +272,6 @@ impl Parsed {
             );
         }
 
-        if self.own.changed && self.has_filterset {
-            bail!("--changed cannot be combined with -E or --filterset");
-        }
-
         Ok(self)
     }
 
@@ -347,6 +286,19 @@ impl Parsed {
         self.selection.packages.push(package.to_owned());
         self.selection.args.extend(flags.iter().cloned());
         insert_before_separator(&mut self.cargo_args, &flags);
+    }
+
+    /// Fails when the arguments hold a filterset, which `--changed` would replace.
+    ///
+    /// # Errors
+    ///
+    /// Fails on `-E` or `--filterset`.
+    pub(crate) fn reject_filterset(&self) -> Result<()> {
+        if self.has_filterset {
+            bail!("--changed cannot be combined with -E or --filterset");
+        }
+
+        Ok(())
     }
 
     /// Adds the nextest filterset of `--changed` to the cargo arguments. Unless
@@ -397,7 +349,7 @@ fn insert_before_separator(args: &mut Vec<String>, items: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Class, OwnFlags, Parsed, split_flag};
+    use super::{Class, Parsed, split_flag};
     use crate::request::Subcommand;
     use crate::workspace::Member;
 
@@ -405,8 +357,8 @@ mod tests {
         list.iter().map(|arg| (*arg).to_owned()).collect()
     }
 
-    fn parsed(subcommand: Subcommand, list: &[&str]) -> Parsed {
-        Parsed::parse(subcommand, &args(list)).expect("arguments are accepted")
+    fn parsed(list: &[&str]) -> Parsed {
+        Parsed::parse(Subcommand::Test, &args(list)).expect("arguments are accepted")
     }
 
     #[test]
@@ -428,40 +380,25 @@ mod tests {
     }
 
     #[test]
-    fn own_flags_after_the_first_cargo_argument() {
-        let result = parsed(Subcommand::Test, &["-p", "x", "--rerun", "--base", "HEAD"]);
-
-        assert_eq!(
-            result.own,
-            OwnFlags {
-                base: Some("HEAD".into()),
-                rerun: true,
-                ..OwnFlags::default()
-            }
-        );
-        assert_eq!(result.cargo_args, ["-p", "x"]);
-    }
-
-    #[test]
-    fn own_flag_equals_form_and_all_flags() {
-        let result = parsed(
-            Subcommand::Test,
-            &["--base=abc", "--changed", "--add-untracked"],
-        );
-
-        assert_eq!(result.own.base.as_deref(), Some("abc"));
-        assert!(result.own.changed && result.own.add_untracked);
-        assert!(result.cargo_args.is_empty());
+    fn own_flags_after_the_first_cargo_argument_fail() {
+        for list in [
+            &["-p", "x", "--rerun"][..],
+            &["-p", "x", "--base", "HEAD"],
+            &["--no-fail-fast", "--base=HEAD"],
+            &["-p", "x", "--changed"],
+            &["x", "--add-untracked"],
+        ] {
+            assert!(
+                rejection(list).contains("must come before the first cargo argument"),
+                "{list:?}"
+            );
+        }
     }
 
     #[test]
     fn own_flags_after_the_separator_belong_to_the_tool() {
-        let result = parsed(
-            Subcommand::Clippy,
-            &["-p", "x", "--", "--rerun", "-D", "warnings"],
-        );
+        let result = parsed(&["-p", "x", "--", "--rerun", "-D", "warnings"]);
 
-        assert!(!result.own.rerun);
         assert_eq!(
             result.cargo_args,
             ["-p", "x", "--", "--rerun", "-D", "warnings"]
@@ -470,36 +407,16 @@ mod tests {
 
     #[test]
     fn a_leading_separator_is_kept() {
-        let test = parsed(Subcommand::Test, &["--", "--rerun"]);
-        let clippy = parsed(Subcommand::Clippy, &["--", "-D", "warnings"]);
+        let test = parsed(&["--", "--rerun"]);
+        let clippy = parsed(&["--", "-D", "warnings"]);
 
-        assert!(!test.own.rerun);
         assert_eq!(test.cargo_args, ["--", "--rerun"]);
         assert_eq!(clippy.cargo_args, ["--", "-D", "warnings"]);
     }
 
     #[test]
-    fn own_flag_missing_its_value_fails() {
-        assert!(rejection(&["--base"]).contains("--base needs a value"));
-    }
-
-    #[test]
-    fn base_value_must_not_look_like_a_flag() {
-        assert!(rejection(&["--base", "--rerun"]).contains("--base needs a revision"));
-        assert!(rejection(&["--base=-x"]).contains("--base needs a revision"));
-    }
-
-    #[test]
     fn flags_without_a_value_reject_one() {
-        for flag in [
-            "--rerun",
-            "--changed",
-            "--add-untracked",
-            "--release",
-            "--workspace",
-            "--lib",
-            "--all-features",
-        ] {
+        for flag in ["--release", "--workspace", "--lib", "--all-features"] {
             assert!(
                 rejection(&[&format!("{flag}=false")]).contains("does not take a value"),
                 "{flag}"
@@ -508,42 +425,14 @@ mod tests {
     }
 
     #[test]
-    fn flags_a_subcommand_does_not_have_fail() {
-        let build =
-            Parsed::parse(Subcommand::Build, &args(&["--rerun"])).expect_err("no rerun for build");
-        let clippy = Parsed::parse(Subcommand::Clippy, &args(&["--changed"]))
-            .expect_err("no changed for clippy");
-
-        assert!(build.to_string().contains("build does not take --rerun"));
-        assert!(
-            clippy
-                .to_string()
-                .contains("clippy does not take --changed")
-        );
-    }
-
-    #[test]
     fn profile_flags_leave_the_cargo_arguments() {
-        assert_eq!(parsed(Subcommand::Build, &[]).profile, "dev");
-        assert_eq!(
-            parsed(Subcommand::Build, &["--release", "-p", "x"]).cargo_args,
-            ["-p", "x"]
-        );
-        assert_eq!(parsed(Subcommand::Build, &["--release"]).profile, "release");
-        assert_eq!(parsed(Subcommand::Build, &["-r"]).profile, "release");
-        assert_eq!(
-            parsed(Subcommand::Build, &["--profile", "bench"]).profile,
-            "bench"
-        );
-        assert_eq!(
-            parsed(Subcommand::Build, &["-p", "x", "--profile=ci"]).profile,
-            "ci"
-        );
-        assert!(
-            parsed(Subcommand::Build, &["--profile=ci"])
-                .cargo_args
-                .is_empty()
-        );
+        assert_eq!(parsed(&[]).profile, "dev");
+        assert_eq!(parsed(&["--release", "-p", "x"]).cargo_args, ["-p", "x"]);
+        assert_eq!(parsed(&["--release"]).profile, "release");
+        assert_eq!(parsed(&["-r"]).profile, "release");
+        assert_eq!(parsed(&["--profile", "bench"]).profile, "bench");
+        assert_eq!(parsed(&["-p", "x", "--profile=ci"]).profile, "ci");
+        assert!(parsed(&["--profile=ci"]).cargo_args.is_empty());
     }
 
     #[test]
@@ -583,14 +472,14 @@ mod tests {
 
     #[test]
     fn rejected_flags_after_the_separator_pass() {
-        let result = parsed(Subcommand::Test, &["--", "--target", "x"]);
+        let result = parsed(&["--", "--target", "x"]);
 
         assert_eq!(result.cargo_args, ["--", "--target", "x"]);
     }
 
     #[test]
     fn similar_flag_names_are_not_rejected() {
-        let result = parsed(Subcommand::Test, &["--cargo-message-format", "json"]);
+        let result = parsed(&["--cargo-message-format", "json"]);
 
         assert_eq!(result.cargo_args, ["--cargo-message-format", "json"]);
     }
@@ -612,16 +501,13 @@ mod tests {
             "--no-default-features",
         ];
 
-        assert_eq!(
-            parsed(Subcommand::Test, &all).doctest_args(&members),
-            Ok(args(&all))
-        );
+        assert_eq!(parsed(&all).doctest_args(&members), Ok(args(&all)));
     }
 
     #[test]
     fn all_is_workspace() {
         let members = [Member::fixture("a", "a", true)];
-        let mut result = parsed(Subcommand::Test, &["--all"]);
+        let mut result = parsed(&["--all"]);
 
         result.default_package("a");
 
@@ -632,17 +518,14 @@ mod tests {
     #[test]
     fn other_arguments_stay_out_of_the_doctest_arguments() {
         let members = [Member::fixture("a", "a", true)];
-        let result = parsed(
-            Subcommand::Test,
-            &[
-                "--workspace",
-                "--exclude",
-                "z",
-                "--no-fail-fast",
-                "--",
-                "--nocapture",
-            ],
-        );
+        let result = parsed(&[
+            "--workspace",
+            "--exclude",
+            "z",
+            "--no-fail-fast",
+            "--",
+            "--nocapture",
+        ]);
 
         assert_eq!(
             result.doctest_args(&members),
@@ -672,12 +555,7 @@ mod tests {
             &["--", "name"],
             &["--no-fail-fast", "--", "--nocapture", "name"],
         ] {
-            assert!(
-                parsed(Subcommand::Test, list)
-                    .doctest_args(&members)
-                    .is_err(),
-                "{list:?}"
-            );
+            assert!(parsed(list).doctest_args(&members).is_err(), "{list:?}");
         }
     }
 
@@ -686,7 +564,7 @@ mod tests {
         let members = [Member::fixture("a", "a", true)];
 
         assert!(
-            parsed(Subcommand::Test, &["--", "--nocapture", "-q"])
+            parsed(&["--", "--nocapture", "-q"])
                 .doctest_args(&members)
                 .is_ok()
         );
@@ -714,7 +592,7 @@ mod tests {
             &["--max-fail", "3"],
             &["--no-tests", "pass"],
         ] {
-            let result = parsed(Subcommand::Test, list);
+            let result = parsed(list);
 
             assert_eq!(result.cargo_args, list, "{list:?}");
             assert_eq!(result.doctest_args(&members), Ok(Vec::new()), "{list:?}");
@@ -724,7 +602,7 @@ mod tests {
     #[test]
     fn a_changed_filterset_skips_the_doctests() {
         let members = [Member::fixture("a", "a", true)];
-        let mut result = parsed(Subcommand::Test, &["--changed"]);
+        let mut result = parsed(&[]);
 
         result.add_filterset("rdeps(=a)");
 
@@ -734,7 +612,7 @@ mod tests {
 
     #[test]
     fn a_filterset_goes_before_the_separator() {
-        let mut result = parsed(Subcommand::Test, &["-p", "a", "--", "--nocapture"]);
+        let mut result = parsed(&["-p", "a", "--", "--nocapture"]);
 
         result.add_filterset("f");
 
@@ -746,12 +624,9 @@ mod tests {
 
     #[test]
     fn a_changed_filterset_keeps_the_callers_no_tests() {
-        for list in [
-            &["--changed", "--no-tests", "fail"][..],
-            &["--changed", "--no-tests=warn"],
-        ] {
-            let mut result = parsed(Subcommand::Test, list);
-            let mut expected: Vec<&str> = list[1..].to_vec();
+        for list in [&["--no-tests", "fail"][..], &["--no-tests=warn"]] {
+            let mut result = parsed(list);
+            let mut expected: Vec<&str> = list.to_vec();
 
             result.add_filterset("f");
             expected.extend(["-E", "f"]);
@@ -761,9 +636,17 @@ mod tests {
     }
 
     #[test]
-    fn changed_and_a_filterset_conflict() {
-        assert!(rejection(&["--changed", "-E", "x"]).contains("--changed cannot be combined"));
-        assert!(rejection(&["--filterset=x", "--changed"]).contains("--changed cannot be"));
+    fn a_filterset_conflicts_with_changed() {
+        for list in [&["-E", "x"][..], &["--filterset=x"]] {
+            let message = parsed(list)
+                .reject_filterset()
+                .expect_err("conflict")
+                .to_string();
+
+            assert!(message.contains("--changed cannot be combined"), "{list:?}");
+        }
+
+        assert!(parsed(&["-p", "x"]).reject_filterset().is_ok());
     }
 
     #[test]
@@ -773,19 +656,11 @@ mod tests {
             Member::fixture("lib", "lib", true),
         ];
 
+        assert!(parsed(&["-p", "bin"]).doctest_args(&members).is_err());
+        assert!(parsed(&["-p", "lib"]).doctest_args(&members).is_ok());
+        assert!(parsed(&[]).doctest_args(&members).is_ok());
         assert!(
-            parsed(Subcommand::Test, &["-p", "bin"])
-                .doctest_args(&members)
-                .is_err()
-        );
-        assert!(
-            parsed(Subcommand::Test, &["-p", "lib"])
-                .doctest_args(&members)
-                .is_ok()
-        );
-        assert!(parsed(Subcommand::Test, &[]).doctest_args(&members).is_ok());
-        assert!(
-            parsed(Subcommand::Test, &["--exclude", "lib"])
+            parsed(&["--exclude", "lib"])
                 .doctest_args(&members)
                 .is_err()
         );
@@ -794,7 +669,7 @@ mod tests {
     #[test]
     fn working_directory_member_is_selected_without_a_selection_flag() {
         let members = [Member::fixture("a", "a", true)];
-        let mut result = parsed(Subcommand::Test, &["--no-fail-fast", "--", "--nocapture"]);
+        let mut result = parsed(&["--no-fail-fast", "--", "--nocapture"]);
 
         result.default_package("a");
 
@@ -808,7 +683,7 @@ mod tests {
     #[test]
     fn working_directory_member_yields_to_a_selection_flag() {
         for list in [&["-p", "b"][..], &["--workspace"], &["--package=b"]] {
-            let mut result = parsed(Subcommand::Test, list);
+            let mut result = parsed(list);
             let before = result.cargo_args.clone();
 
             result.default_package("a");

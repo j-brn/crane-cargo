@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::binaries;
 use crate::cargo_args::Parsed;
+use crate::cli::OwnFlags;
 use crate::filter::Changed;
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
 use crate::request::{Base, Request, Subcommand};
@@ -15,6 +16,7 @@ use crate::workspace::Workspace;
 
 struct Call {
     subcommand: Subcommand,
+    own: OwnFlags,
     parsed: Parsed,
     tree: WorkingTree,
     workspace: Workspace,
@@ -22,23 +24,29 @@ struct Call {
     base: Option<Base>,
 }
 
-/// Runs `subcommand` with the arguments that follow it.
+/// Runs `subcommand` with its own flags and the arguments for cargo.
 ///
 /// # Errors
 ///
 /// Fails when the arguments are rejected, an untracked source file is not
 /// added, or a command it relies on fails.
-pub(crate) fn run(subcommand: Subcommand, args: &[String]) -> Result<()> {
+pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Result<()> {
     let tree = WorkingTree::open()?;
     let workspace = Workspace::load(Path::new("."))?;
     let mut parsed = Parsed::parse(subcommand, args)?;
+
+    if own.changed {
+        parsed.reject_filterset()?;
+    }
+
     if let Some(member) = workspace.member_at(&env::current_dir()?) {
         parsed.default_package(&member.name);
     }
 
-    let base = resolve_base(&tree, parsed.own.base.as_deref())?;
+    let base = resolve_base(&tree, own.base.as_deref())?;
     let call = Call {
         subcommand,
+        own,
         parsed,
         tree,
         workspace,
@@ -84,7 +92,7 @@ impl Call {
             return Ok(plan);
         }
 
-        if !self.parsed.own.add_untracked {
+        if !self.own.add_untracked {
             let list: Vec<String> = untracked.iter().map(|path| printable(path)).collect();
 
             bail!(
@@ -102,7 +110,7 @@ impl Call {
         let mut parsed = self.parsed.clone();
         let mut notes = Vec::new();
 
-        if parsed.own.changed {
+        if self.own.changed {
             self.add_changed_filterset(&mut parsed)?;
         }
 
@@ -193,7 +201,7 @@ impl Call {
             .iter()
             .cloned()
             .partition(|run| run.outputs_valid());
-        let rerun = self.parsed.own.rerun;
+        let rerun = self.own.rerun;
 
         if missing.is_empty() && !rerun {
             println!("cached pass");

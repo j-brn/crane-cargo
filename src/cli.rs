@@ -2,31 +2,9 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Command, CommandFactory, Parser};
 
-const TEST_FLAGS: &str = "\
-Own flags, accepted anywhere before a literal `--`:
-  --base <rev>      Inherit the compiled workspace of this revision
-  --changed         Run only the tests of packages changed since --base, or HEAD
-  --rerun           Run again although the result is cached
-  --add-untracked   Run git add -N on untracked source files instead of refusing
-
-Every other argument goes to cargo nextest.";
-
-const BUILD_FLAGS: &str = "\
-Own flags, accepted anywhere before a literal `--`:
-  --base <rev>      Inherit the compiled workspace of this revision
-  --add-untracked   Run git add -N on untracked source files instead of refusing
-
-Every other argument goes to cargo build.";
-
-const CLIPPY_FLAGS: &str = "\
-Own flags, accepted anywhere before a literal `--`:
-  --base <rev>      Inherit the compiled workspace of this revision
-  --rerun           Run again although the result is cached
-  --add-untracked   Run git add -N on untracked source files instead of refusing
-
-Every other argument goes to cargo clippy.";
+use crate::request::Subcommand;
 
 /// Runs cargo test, build and clippy through crane in the Nix sandbox.
 #[derive(Parser, Debug)]
@@ -36,13 +14,29 @@ pub(crate) struct Cli {
     pub(crate) invocation: Invocation,
 }
 
-/// The arguments after a subcommand. Own flags may follow the first cargo
-/// argument, which clap cannot express, so it hands over the whole list and
-/// `cargo_args` reads it. Clap consumes a first `--`, so what follows the
-/// separator is a field of its own and `tail` puts the separator back.
+/// The flags that belong to `crane-cargo` itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OwnFlags {
+    pub(crate) base: Option<String>,
+    pub(crate) changed: bool,
+    pub(crate) rerun: bool,
+    pub(crate) add_untracked: bool,
+}
+
+/// The flags every call subcommand takes and the arguments for cargo. A
+/// positional with `allow_hyphen_values` takes precedence over the flags after
+/// it, so an own flag behind the first cargo argument lands in `args` and
+/// `cargo_args` rejects it. Clap consumes a first `--`, so what follows the
+/// separator is a field of its own and `split` puts the separator back.
 #[derive(clap::Args, Debug)]
 pub(crate) struct CallArgs {
-    /// Own flags and cargo's arguments.
+    /// Inherit the compiled workspace of this revision
+    #[arg(long, value_name = "rev", overrides_with = "base")]
+    base: Option<String>,
+    /// Run git add -N on untracked source files instead of refusing
+    #[arg(long, overrides_with = "add_untracked")]
+    add_untracked: bool,
+    /// Arguments for cargo; the options must come before the first one.
     #[arg(allow_hyphen_values = true, value_name = "ARGS")]
     args: Vec<String>,
     /// Arguments for the cargo tool itself, after a literal `--`.
@@ -51,43 +45,92 @@ pub(crate) struct CallArgs {
 }
 
 impl CallArgs {
-    /// The arguments as typed, with the `--` that separates the tool's arguments.
-    pub(crate) fn tail(&self) -> Vec<String> {
+    fn split(self) -> (OwnFlags, Vec<String>) {
         let separator = (!self.rest.is_empty()).then(|| "--".to_owned());
+        let own = OwnFlags {
+            base: self.base,
+            add_untracked: self.add_untracked,
+            ..OwnFlags::default()
+        };
+        let tail = self.args.into_iter().chain(separator).chain(self.rest);
 
-        self.args
-            .iter()
-            .cloned()
-            .chain(separator)
-            .chain(self.rest.iter().cloned())
-            .collect()
+        (own, tail.collect())
     }
+}
+
+/// The arguments of `crane-cargo test`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct TestArgs {
+    #[command(flatten)]
+    call: CallArgs,
+    /// Run only the tests of packages changed since --base, or HEAD
+    #[arg(long, overrides_with = "changed")]
+    changed: bool,
+    /// Run again although the result is cached
+    #[arg(long, overrides_with = "rerun")]
+    rerun: bool,
+}
+
+/// The arguments of `crane-cargo clippy`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ClippyArgs {
+    #[command(flatten)]
+    call: CallArgs,
+    /// Run again although the result is cached
+    #[arg(long, overrides_with = "rerun")]
+    rerun: bool,
 }
 
 /// A subcommand of `crane-cargo` and the hidden guard.
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum Invocation {
     /// Run cargo nextest and the doctests through crane.
-    #[command(
-        override_usage = "crane-cargo test [--base <rev>] [--changed] [--rerun] [--add-untracked] [cargo nextest args]",
-        after_help = TEST_FLAGS
-    )]
-    Test(CallArgs),
+    #[command(after_help = "Every other argument goes to cargo nextest.")]
+    Test(TestArgs),
     /// Build through crane and copy the binaries into the target directory.
-    #[command(
-        override_usage = "crane-cargo build [--base <rev>] [--add-untracked] [cargo build args]",
-        after_help = BUILD_FLAGS
-    )]
+    #[command(after_help = "Every other argument goes to cargo build.")]
     Build(CallArgs),
     /// Run cargo clippy through crane.
-    #[command(
-        override_usage = "crane-cargo clippy [--base <rev>] [--rerun] [--add-untracked] [cargo clippy args]",
-        after_help = CLIPPY_FLAGS
-    )]
-    Clippy(CallArgs),
+    #[command(after_help = "Every other argument goes to cargo clippy.")]
+    Clippy(ClippyArgs),
     /// Run a step of the guard inside the sandbox.
     #[command(hide = true, subcommand)]
     Guard(GuardStep),
+}
+
+impl Invocation {
+    /// The subcommand of a call with its own flags and the arguments for
+    /// cargo, with their `--` separator; a guard step comes back unchanged.
+    pub(crate) fn split(self) -> Result<(Subcommand, OwnFlags, Vec<String>), GuardStep> {
+        let (subcommand, call, changed, rerun) = match self {
+            Self::Test(args) => (Subcommand::Test, args.call, args.changed, args.rerun),
+            Self::Build(call) => (Subcommand::Build, call, false, false),
+            Self::Clippy(args) => (Subcommand::Clippy, args.call, false, args.rerun),
+            Self::Guard(step) => return Err(step),
+        };
+        let (own, tail) = call.split();
+        let own = OwnFlags {
+            changed,
+            rerun,
+            ..own
+        };
+
+        Ok((subcommand, own, tail))
+    }
+}
+
+/// Whether `name` is a long option of a call subcommand and, if so, whether
+/// `subcommand` takes it.
+pub(crate) fn own_flag(subcommand: Subcommand, name: &str) -> Option<bool> {
+    let long = name.strip_prefix("--")?;
+    let command = Cli::command();
+    let takers: Vec<&str> = command
+        .get_subcommands()
+        .filter(|call| call.get_arguments().any(|arg| arg.get_long() == Some(long)))
+        .map(Command::get_name)
+        .collect();
+
+    (!takers.is_empty()).then(|| takers.contains(&subcommand.name()))
 }
 
 /// A step of the guard that runs inside the sandbox.
@@ -138,7 +181,7 @@ pub(crate) enum GuardStep {
 mod tests {
     use clap::{CommandFactory, Parser};
 
-    use super::{Cli, Invocation};
+    use super::{Cli, OwnFlags, own_flag};
     use crate::cargo_args::Parsed;
     use crate::request::Subcommand;
 
@@ -147,71 +190,181 @@ mod tests {
         Cli::command().debug_assert();
     }
 
-    fn tail(argv: &[&str]) -> Vec<String> {
-        let cli = Cli::try_parse_from(argv).expect("arguments parse");
+    fn split(argv: &[&str]) -> (Subcommand, OwnFlags, Vec<String>) {
+        Cli::try_parse_from(argv)
+            .expect("arguments parse")
+            .invocation
+            .split()
+            .expect("a call subcommand")
+    }
 
-        match cli.invocation {
-            Invocation::Test(call) | Invocation::Build(call) | Invocation::Clippy(call) => {
-                call.tail()
+    fn error(argv: &[&str]) -> String {
+        Cli::try_parse_from(argv)
+            .expect_err("arguments are rejected")
+            .to_string()
+    }
+
+    fn rejection(argv: &[&str]) -> String {
+        let (subcommand, _, tail) = split(argv);
+
+        Parsed::parse(subcommand, &tail)
+            .expect_err("rejected")
+            .to_string()
+    }
+
+    #[test]
+    fn own_flags_before_the_cargo_arguments_parse() {
+        let (subcommand, own, tail) = split(&[
+            "crane-cargo",
+            "test",
+            "--base",
+            "HEAD",
+            "--changed",
+            "--rerun",
+            "--add-untracked",
+            "-p",
+            "x",
+        ]);
+
+        assert_eq!(subcommand, Subcommand::Test);
+        assert_eq!(
+            own,
+            OwnFlags {
+                base: Some("HEAD".into()),
+                changed: true,
+                rerun: true,
+                add_untracked: true,
             }
-            Invocation::Guard(_) => unreachable!("not a call subcommand"),
-        }
+        );
+        assert_eq!(tail, ["-p", "x"]);
+    }
+
+    #[test]
+    fn base_takes_an_equals_form() {
+        let (_, own, tail) = split(&["crane-cargo", "build", "--base=abc", "--release"]);
+
+        assert_eq!(own.base.as_deref(), Some("abc"));
+        assert_eq!(tail, ["--release"]);
+    }
+
+    #[test]
+    fn base_value_must_not_look_like_a_flag() {
+        assert!(error(&["crane-cargo", "test", "--base", "--rerun"]).contains("--base"));
+    }
+
+    #[test]
+    fn a_repeated_own_flag_is_not_an_error() {
+        let (_, own, _) = split(&["crane-cargo", "test", "--rerun", "--rerun", "--changed"]);
+        assert!(own.rerun && own.changed);
+
+        let (_, own, _) = split(&["crane-cargo", "test", "--base", "a", "--base=b"]);
+        assert_eq!(own.base.as_deref(), Some("b"));
+
+        let (_, own, _) = split(&["crane-cargo", "build", "--add-untracked", "--add-untracked"]);
+        assert!(own.add_untracked);
     }
 
     #[test]
     fn flags_after_the_first_cargo_argument_are_handed_over() {
-        let args = tail(&["crane-cargo", "test", "-p", "x", "--rerun", "--base=HEAD"]);
+        let (_, own, tail) = split(&["crane-cargo", "test", "-p", "x", "--rerun", "--base=HEAD"]);
 
-        assert_eq!(args, ["-p", "x", "--rerun", "--base=HEAD"]);
+        assert_eq!(own, OwnFlags::default());
+        assert_eq!(tail, ["-p", "x", "--rerun", "--base=HEAD"]);
+    }
+
+    #[test]
+    fn an_own_flag_after_the_first_cargo_argument_is_rejected() {
+        assert_eq!(
+            rejection(&["crane-cargo", "test", "-p", "x", "--rerun"]),
+            "--rerun must come before the first cargo argument"
+        );
+        assert_eq!(
+            rejection(&["crane-cargo", "build", "-p", "x", "--base=HEAD"]),
+            "--base must come before the first cargo argument"
+        );
+    }
+
+    #[test]
+    fn flags_a_subcommand_lacks_are_rejected_at_any_position() {
+        for (argv, message) in [
+            (
+                &["crane-cargo", "build", "--changed"][..],
+                "build does not take --changed",
+            ),
+            (
+                &["crane-cargo", "build", "--rerun"],
+                "build does not take --rerun",
+            ),
+            (
+                &["crane-cargo", "clippy", "--changed"],
+                "clippy does not take --changed",
+            ),
+            (
+                &["crane-cargo", "build", "-p", "x", "--changed"],
+                "build does not take --changed",
+            ),
+        ] {
+            assert_eq!(rejection(argv), message, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn own_flags_after_the_separator_pass_through() {
+        let (_, own, tail) = split(&["crane-cargo", "build", "--", "--rerun", "--base", "x"]);
+        let parsed =
+            Parsed::parse(Subcommand::Build, &tail).expect("tool arguments are not scanned");
+
+        assert_eq!(own, OwnFlags::default());
+        assert_eq!(parsed.cargo_args, ["--", "--rerun", "--base", "x"]);
     }
 
     #[test]
     fn separator_stays_in_the_list() {
-        let args = tail(&["crane-cargo", "test", "-p", "x", "--", "--nocapture"]);
+        let (_, _, tail) = split(&["crane-cargo", "test", "-p", "x", "--", "--nocapture"]);
 
-        assert_eq!(args, ["-p", "x", "--", "--nocapture"]);
+        assert_eq!(tail, ["-p", "x", "--", "--nocapture"]);
     }
 
     #[test]
     fn a_leading_separator_stays_in_the_list() {
+        let (_, own, tail) = split(&["crane-cargo", "test", "--rerun", "--", "--rerun"]);
+
+        assert!(own.rerun);
+        assert_eq!(tail, ["--", "--rerun"]);
         assert_eq!(
-            tail(&["crane-cargo", "test", "--", "--rerun"]),
-            ["--", "--rerun"]
-        );
-        assert_eq!(
-            tail(&["crane-cargo", "clippy", "--", "-D", "warnings"]),
+            split(&["crane-cargo", "clippy", "--", "-D", "warnings"]).2,
             ["--", "-D", "warnings"]
         );
     }
 
     #[test]
-    fn help_lists_exactly_the_own_flags_the_scan_accepts() {
-        let command = Cli::command();
+    fn help_and_the_flag_lookup_agree_on_the_flags_of_each_subcommand() {
+        for (subcommand, flags) in [
+            (
+                Subcommand::Test,
+                &["--base", "--changed", "--rerun", "--add-untracked"][..],
+            ),
+            (Subcommand::Build, &["--base", "--add-untracked"]),
+            (
+                Subcommand::Clippy,
+                &["--base", "--rerun", "--add-untracked"],
+            ),
+        ] {
+            let help = error(&["crane-cargo", subcommand.name(), "--help"]);
 
-        for subcommand in [Subcommand::Test, Subcommand::Build, Subcommand::Clippy] {
-            let help = command
-                .find_subcommand(subcommand.name())
-                .and_then(|sub| sub.get_after_help())
-                .expect("subcommand has flag help")
-                .to_string();
+            for flag in ["--base", "--changed", "--rerun", "--add-untracked"] {
+                let takes = flags.contains(&flag);
 
-            for flag in ["--base=x", "--changed", "--rerun", "--add-untracked"] {
-                let name = flag.split('=').next().expect("a name");
-                let accepted = Parsed::parse(subcommand, &[flag.to_owned()]).is_ok();
-
+                assert_eq!(help.contains(flag), takes, "{subcommand:?} {flag}");
                 assert_eq!(
-                    help.contains(name),
-                    accepted,
-                    "{} and {name}",
-                    subcommand.name()
+                    own_flag(subcommand, flag),
+                    Some(takes),
+                    "{subcommand:?} {flag}"
                 );
             }
         }
-    }
 
-    #[test]
-    fn help_documents_the_own_flags() {
-        let err = Cli::try_parse_from(["crane-cargo", "test", "--help"]).expect_err("help exits");
-        assert!(err.to_string().contains("--add-untracked"));
+        assert_eq!(own_flag(Subcommand::Test, "--release"), None);
+        assert_eq!(own_flag(Subcommand::Test, "-p"), None);
     }
 }

@@ -261,7 +261,7 @@ fn test_passes_and_is_cached() {
 fn test_selects_a_member() {
     let repo = Repo::new();
 
-    repo.call(&["test", "-p", "leaf", "--rerun"])
+    repo.call(&["test", "--rerun", "-p", "leaf"])
         .assert_success()
         .assert_contains("increments")
         .assert_lacks("greeting_comes_from_outside_the_workspace");
@@ -332,7 +332,7 @@ fn untracked_source_file_is_refused_until_added() {
         .assert_contains("untracked files")
         .assert_contains("crates/leaf/src/unlisted.rs");
 
-    repo.call(&["test", "-p", "leaf", "--add-untracked"])
+    repo.call(&["test", "--add-untracked", "-p", "leaf"])
         .assert_success();
 
     let status = git(repo.root(), &["status", "--porcelain"]);
@@ -404,7 +404,7 @@ fn unavailable_base_falls_back_to_the_dependency_base() {
     let repo = Repo::unlocked();
     repo.lock();
 
-    repo.call(&["test", "-p", "leaf", "--base", "HEAD~1"])
+    repo.call(&["test", "--base", "HEAD~1", "-p", "leaf"])
         .assert_success()
         .assert_contains("the workspace base is unavailable")
         .assert_contains("using the dependency base");
@@ -418,4 +418,24 @@ fn changed_on_a_clean_tree_is_an_error() {
     repo.call(&["test", "--changed"])
         .assert_failure()
         .assert_contains("no files changed since HEAD");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn changed_cannot_be_combined_with_a_filterset() {
+    let repo = Repo::unlocked();
+
+    repo.call(&["test", "--changed", "-E", "all()"])
+        .assert_failure()
+        .assert_contains("--changed cannot be combined with -E or --filterset");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn an_own_flag_after_a_cargo_argument_is_an_error() {
+    let repo = Repo::unlocked();
+
+    repo.call(&["test", "-p", "leaf", "--rerun"])
+        .assert_failure()
+        .assert_contains("--rerun must come before the first cargo argument");
 }
