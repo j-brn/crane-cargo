@@ -43,6 +43,7 @@ let
           ];
         }
       )).runs;
+  releaseChecks = workspaceWith { checkProfile = "release"; };
   noFailFast = workspaceWith {
     defaultArgs.nextest = [
       "--workspace"
@@ -59,6 +60,13 @@ let
       (builtins.head (defaultWorkspace.plan (request // { subcommand = "clippy"; })).runs).drvPath
       == defaultWorkspace.checks.clippy.drvPath
     ) "the default clippy request is not the clippy check";
+    assert lib.assertMsg (
+      (builtins.head (releaseChecks.plan (request // { profile = "release"; })).runs).drvPath
+      == releaseChecks.checks.nextest.drvPath
+    ) "checkProfile release is not the plan of a release request";
+    assert lib.assertMsg (fails
+      (workspaceWith { checkProfile = "../x"; }).checks.nextest.drvPath
+    ) "an unsafe checkProfile is accepted";
     assert lib.assertMsg (
       noCheck.checks.nextest.doCheck && noCheck.checks.doctest.doCheck
     ) "tests do not run when commonArgs.doCheck is false";

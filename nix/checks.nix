@@ -1,5 +1,5 @@
-# The standard checks, each the plan of a default request.
-{ planned }:
+# The standard checks, each the plan of a default request. The deps, clippy, testBuild, nextest and doctest checks use checkProfile.
+{ planned, checkProfile }:
 let
   defaultRuns =
     subcommand: profile:
@@ -9,16 +9,16 @@ let
       doctestArgs = [ ];
       base = null;
     }).runs;
-  test = defaultRuns "test" "dev";
+  test = defaultRuns "test" checkProfile;
 in
 {
-  deps = planned.deps "dev";
+  deps = planned.deps checkProfile;
   package = builtins.head (defaultRuns "build" "release");
-  clippy = builtins.head (defaultRuns "clippy" "dev");
+  clippy = builtins.head (defaultRuns "clippy" checkProfile);
   inherit (planned) fmt;
   testBuild = planned.bases {
     subcommand = "test";
-    profile = "dev";
+    profile = checkProfile;
   };
   nextest = builtins.elemAt test 0;
   doctest = builtins.elemAt test 1;

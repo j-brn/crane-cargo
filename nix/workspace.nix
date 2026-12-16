@@ -9,7 +9,8 @@
   library always passes. `overrides` is merged shallowly into the attributes of
   each builder: an entry replaces the attribute of the same name. The selection
   flags of `defaultArgs.testBuild` and `defaultArgs.nextest` should match, or
-  the nextest check recompiles the tests.
+  the nextest check recompiles the tests. `checkProfile` is the cargo profile of
+  the `deps`, `clippy`, `testBuild`, `nextest` and `doctest` checks.
 */
 {
   craneLib,
@@ -20,6 +21,7 @@
   checkArgs ? { },
   defaultArgs ? { },
   overrides ? { },
+  checkProfile ? "dev",
 }:
 let
   pkgs = craneLib.callPackage ({ pkgs }: pkgs) { };
@@ -52,7 +54,7 @@ let
   };
 in
 {
-  checks = import ./checks.nix { inherit planned; };
+  checks = import ./checks.nix { inherit planned checkProfile; };
   inherit (planned) plan bases;
   inherit cli;
 }

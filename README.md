@@ -50,6 +50,7 @@ Arguments of `mkRustWorkspace`:
 | `checkArgs` | Crane attributes for the test runs only. |
 | `defaultArgs` | Per check, the cargo arguments used when a call gives none. |
 | `overrides` | Per check, other crane attributes, merged last. They cannot set argument attributes. |
+| `checkProfile` | The cargo profile of the checks; defaults to `"dev"`. `package` always builds in release. |
 
 The result:
 
