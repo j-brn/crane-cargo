@@ -50,10 +50,11 @@ in
 
   /**
     Chooses the base of a run: the workspace base `candidate` when it was built
-    on the dependency base `treeDeps` of the working tree by `recipe`, the
-    working tree's own base derivation, from the candidate's source; else
-    `treeDeps` with a note. A base carries its source and its dependency base as
-    crane's `src` and `cargoArtifacts` attributes. Returns
+    on the dependency base `treeDeps` of the working tree and `treeBase`, the
+    working tree's own base derivation built from the candidate's source, has
+    the candidate's derivation path; else `treeDeps` with a note. A base carries
+    its source and its dependency base as crane's `src` and `cargoArtifacts`
+    attributes. Returns
     `{ artifacts; source; notes; }`, where `source` is null for the dependency
     base.
   */
@@ -61,13 +62,13 @@ in
     {
       treeDeps,
       candidate,
-      recipe,
+      treeBase,
     }:
     let
       recordsInputs = candidate ? src && candidate ? cargoArtifacts;
       sameDeps = (candidate.cargoArtifacts.drvPath or null) == treeDeps.drvPath;
-      sameRecipe =
-        (recipe.overrideAttrs (_: {
+      buildsLikeTree =
+        (treeBase.overrideAttrs (_: {
           inherit (candidate) src;
         })).drvPath == candidate.drvPath;
     in
@@ -81,9 +82,9 @@ in
       dependencyBase treeDeps [
         "crane-cargo: the base ${candidate.name} was built on other dependencies; the run inherits the dependency base"
       ]
-    else if !sameRecipe then
+    else if !buildsLikeTree then
       dependencyBase treeDeps [
-        "crane-cargo: the base ${candidate.name} was built by another recipe; the run inherits the dependency base"
+        "crane-cargo: the base ${candidate.name} was not built the way the working tree builds its base; the run inherits the dependency base"
       ]
     else
       {

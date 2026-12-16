@@ -92,18 +92,11 @@ let
     pkgs.runCommand "plan-assertions" { } ''touch "$out"'';
 
   # Runs on a workspace base built from the unedited fixture, over a copy of the
-  # fixture with a shell edit applied in its workspace directory. The copy keeps
-  # the name "source", since cargo's fingerprints hold the unpacked path.
+  # fixture with a shell edit applied in its workspace directory.
   fixtureArgs = fixture.lib.workspaceArgs pkgs;
   testBase = checks.testBuild;
 
-  editTree =
-    edit: tree:
-    pkgs.runCommand "source" { } ''
-      cp -r --no-preserve=mode ${tree} "$out"
-      cd "$out/workspace"
-      ${edit}
-    '';
+  editTree = import ./fixture/edit-tree.nix pkgs;
 
   editedWorkspace =
     edit: args:
@@ -365,7 +358,7 @@ let
   };
   onSameSource = testOn defaultWorkspace testBase;
   onEditedTree = testOn (editedWorkspace incrementEdit { }) testBase;
-  onOtherRecipe = testOn defaultWorkspace (
+  onOtherBuild = testOn defaultWorkspace (
     (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).bases {
       subcommand = "test";
       profile = "dev";
@@ -389,10 +382,10 @@ let
     ) "a run on a base of its own source is not plain";
     assert lib.assertMsg (
       onEditedTree.artifacts.drvPath == testBase.drvPath && onEditedTree.notes == [ ]
-    ) "a base built by the tree's own recipe from another source is not inherited";
+    ) "a base built the way the tree builds it, from another source, is inherited";
     assert lib.assertMsg (
-      onOtherRecipe.artifacts.drvPath == depsPath && onOtherRecipe.notes != [ ]
-    ) "a base built by another recipe is inherited";
+      onOtherBuild.artifacts.drvPath == depsPath && onOtherBuild.notes != [ ]
+    ) "a base not built the way the tree builds it is not inherited";
     assert lib.assertMsg (fails (guardModule.checkGuard checks.nextest)
       .drvPath) "a run without the guard passes the guard assertion";
     assert lib.assertMsg (

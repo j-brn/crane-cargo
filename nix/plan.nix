@@ -146,7 +146,7 @@ in
       chosen = baseModule.chooseBase {
         treeDeps = deps profile;
         inherit (named) candidate;
-        recipe = bases { inherit subcommand profile; };
+        treeBase = bases { inherit subcommand profile; };
       };
       request = {
         inherit profile cargoArgs;

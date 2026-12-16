@@ -1,0 +1,6 @@
+[test-groups]
+nix-sandbox = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "binary(acceptance)"
+test-group = "nix-sandbox"
