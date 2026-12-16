@@ -1,0 +1,224 @@
+//! The build-script check of verify: a script that watches a recorded path must have run again.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+
+use super::normalize;
+use crate::workspace::Member;
+
+/// Describes the failure when a build script watched a recorded path but did not run after stamp.
+///
+/// `out_dir` is the script's `OUT_DIR`; its parent holds `output` and `invoked.timestamp`. A
+/// script without `rerun-if` directives watches its package directory except the directories of
+/// `members` nested in it.
+///
+/// # Errors
+///
+/// Fails when the script's `output` file cannot be read.
+pub(crate) fn rerun_failure(
+    out_dir: &Path,
+    package_dir: &Path,
+    members: &[Member],
+    recorded: &BTreeSet<PathBuf>,
+    stamped_at: SystemTime,
+) -> Result<Option<String>> {
+    let script_dir = out_dir
+        .parent()
+        .with_context(|| format!("{} has no parent directory", out_dir.display()))?;
+    let output_file = script_dir.join("output");
+    let output = fs::read_to_string(&output_file)
+        .with_context(|| format!("cannot read {}", output_file.display()))?;
+    let watched = watched_paths(&output, package_dir);
+    let nested = |path: &Path| {
+        members.iter().any(|member| {
+            member.dir != package_dir
+                && member.dir.starts_with(package_dir)
+                && path.starts_with(&member.dir)
+        })
+    };
+    let watches = |path: &Path| match &watched {
+        Some(paths) => paths.iter().any(|watch| path.starts_with(watch)),
+        None => path.starts_with(package_dir) && !nested(path),
+    };
+
+    let Some(hit) = recorded.iter().find(|path| watches(path)) else {
+        return Ok(None);
+    };
+
+    let ran_after_stamp = fs::metadata(script_dir.join("invoked.timestamp"))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|invoked| invoked > stamped_at);
+
+    Ok((!ran_after_stamp).then(|| {
+        format!(
+            "the build script of {} watches {} which changed, but it did not run again",
+            package_dir.display(),
+            hit.display()
+        )
+    }))
+}
+
+fn watched_paths(output: &str, package_dir: &Path) -> Option<Vec<PathBuf>> {
+    let mut watched = Vec::new();
+    let mut has_directive = false;
+
+    for line in output.lines() {
+        let Some(directive) = line
+            .strip_prefix("cargo::")
+            .or_else(|| line.strip_prefix("cargo:"))
+        else {
+            continue;
+        };
+
+        match directive.split_once('=') {
+            Some(("rerun-if-changed", path)) => {
+                has_directive = true;
+                watched.push(normalize(package_dir, Path::new(path)));
+            }
+            Some(("rerun-if-env-changed", _)) => has_directive = true,
+            _ => {}
+        }
+    }
+
+    has_directive.then_some(watched)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::time::Duration;
+
+    use cargo_metadata::PackageId;
+
+    use super::*;
+
+    const STAMPED_AT_SECS: u64 = 1_000;
+
+    fn stamped_at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(STAMPED_AT_SECS)
+    }
+
+    struct Script {
+        _dir: tempfile::TempDir,
+        out_dir: PathBuf,
+        package_dir: PathBuf,
+    }
+
+    fn script(output: &str, invoked_secs: Option<u64>) -> Script {
+        let dir = tempfile::tempdir().unwrap();
+        let script_dir = dir.path().join("target/debug/build/pkg-1");
+        let out_dir = script_dir.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(script_dir.join("output"), output).unwrap();
+
+        if let Some(secs) = invoked_secs {
+            let stamp = File::create(script_dir.join("invoked.timestamp")).unwrap();
+            stamp
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        }
+
+        Script {
+            package_dir: dir.path().join("pkg"),
+            out_dir,
+            _dir: dir,
+        }
+    }
+
+    fn failure(script: &Script, recorded: &str) -> Option<String> {
+        let id = PackageId {
+            repr: "nested".to_owned(),
+        };
+        let members = [Member::new(
+            id,
+            "nested",
+            script.package_dir.join("nested"),
+            true,
+        )];
+        let recorded = BTreeSet::from([script.package_dir.join(recorded)]);
+
+        rerun_failure(
+            &script.out_dir,
+            &script.package_dir,
+            &members,
+            &recorded,
+            stamped_at(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_deleted_file_in_a_watched_directory_needs_a_newer_invocation() {
+        let script = script("cargo:rerun-if-changed=data\n", Some(1));
+
+        assert!(failure(&script, "data/old.txt").is_some());
+    }
+
+    #[test]
+    fn a_missing_invocation_timestamp_fails() {
+        let script = script("cargo::rerun-if-changed=data\n", None);
+
+        assert!(failure(&script, "data/old.txt").is_some());
+    }
+
+    #[test]
+    fn a_newer_invocation_passes() {
+        let script = script("cargo:rerun-if-changed=data\n", Some(STAMPED_AT_SECS + 5));
+
+        assert!(failure(&script, "data/old.txt").is_none());
+    }
+
+    #[test]
+    fn a_path_outside_the_watched_ones_needs_no_rerun() {
+        let script = script("cargo:rerun-if-changed=data\n", Some(1));
+
+        assert!(failure(&script, "src/lib.rs").is_none());
+    }
+
+    #[test]
+    fn without_directives_the_whole_package_is_watched() {
+        let script = script("cargo:rustc-cfg=foo\n", Some(1));
+
+        assert!(failure(&script, "src/lib.rs").is_some());
+    }
+
+    #[test]
+    fn without_directives_a_nested_member_is_not_watched() {
+        let script = script("cargo:rustc-cfg=foo\n", Some(1));
+
+        assert!(failure(&script, "nested/src/lib.rs").is_none());
+    }
+
+    #[test]
+    fn a_watched_directory_covers_a_nested_member() {
+        let script = script("cargo:rerun-if-changed=.\n", Some(1));
+
+        assert!(failure(&script, "nested/src/lib.rs").is_some());
+    }
+
+    #[test]
+    fn an_env_directive_alone_leaves_nothing_watched() {
+        let script = script("cargo:rerun-if-env-changed=FOO\n", Some(1));
+
+        assert!(failure(&script, "src/lib.rs").is_none());
+    }
+
+    #[test]
+    fn a_missing_output_file_is_an_error() {
+        let script = script("", None);
+        fs::remove_file(script.out_dir.parent().unwrap().join("output")).unwrap();
+        let result = rerun_failure(
+            &script.out_dir,
+            &script.package_dir,
+            &[],
+            &BTreeSet::new(),
+            stamped_at(),
+        );
+
+        assert!(result.is_err());
+    }
+}

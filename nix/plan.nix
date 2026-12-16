@@ -8,7 +8,8 @@
   commonArgs,
   checkArgs,
   selection,
-  chooseBase,
+  baseModule,
+  guardModule,
 }:
 let
   srcArgs = commonArgs // {
@@ -45,22 +46,26 @@ let
     doInstallCargoArtifacts = false;
   };
 
+  onBase =
+    builder: build: base: args:
+    guardModule.guard {
+      inherit builder;
+      inherit (base) source;
+    } build (args // { cargoArtifacts = base.artifacts; });
+
   nextest =
     {
       profile,
       cargoArgs,
-      cargoArtifacts,
+      base,
     }:
-    craneLib.cargoNextest (
+    onBase "nextest" craneLib.cargoNextest base (
       runArgs
       // lib.optionalAttrs (cargoArgs != [ ]) {
         partitions = 1;
         withLlvmCov = false;
       }
       // withoutArtifacts
-      // {
-        inherit cargoArtifacts;
-      }
       // selection.craneArgs "nextest" { inherit profile cargoArgs; }
     );
 
@@ -68,30 +73,22 @@ let
     {
       profile,
       cargoArgs,
-      cargoArtifacts,
+      base,
     }:
-    craneLib.cargoDocTest (
-      runArgs
-      // withoutArtifacts
-      // {
-        inherit cargoArtifacts;
-      }
-      // selection.craneArgs "doctest" { inherit profile cargoArgs; }
+    onBase "doctest" craneLib.cargoDocTest base (
+      runArgs // withoutArtifacts // selection.craneArgs "doctest" { inherit profile cargoArgs; }
     );
 
   clippy =
     {
       profile,
       cargoArgs,
-      cargoArtifacts,
+      base,
     }:
-    craneLib.cargoClippy (
+    onBase "clippy" craneLib.cargoClippy base (
       srcArgs
       # Only the check's own clippy run is a base for later runs.
-      // lib.optionalAttrs (cargoArgs != [ ]) withoutArtifacts
-      // {
-        inherit cargoArtifacts;
-      }
+      // lib.optionalAttrs (cargoArgs != [ ] || base.source != null) withoutArtifacts
       // selection.craneArgs "clippy" { inherit profile cargoArgs; }
     );
 
@@ -99,16 +96,26 @@ let
     {
       profile,
       cargoArgs,
-      cargoArtifacts,
+      base,
     }:
-    craneLib.buildPackage (
+    onBase "package" craneLib.buildPackage base (
       srcArgs
       // {
-        inherit cargoArtifacts;
         doCheck = false;
       }
       // selection.craneArgs "package" { inherit profile cargoArgs; }
     );
+
+  bases =
+    { subcommand, profile }:
+    {
+      test = testBuild profile;
+      build = testBuild profile;
+      clippy = clippy (
+        defaultRequest profile // { base = baseModule.dependencyBase (deps profile) [ ]; }
+      );
+    }
+    .${subcommand};
 
   sourceEntries = map (name: lib.optionalString (sourceRoot != "") "${sourceRoot}/" + name) (
     lib.attrNames (builtins.readDir src // builtins.readDir testSrc)
@@ -123,7 +130,8 @@ in
     runs the check's default arguments; `doctestArgs = null` skips the doctest run
     of `test`. A nextest run with `cargoArgs` is plain and single-partition. The
     `checkArgs` of the workspace reach the nextest and doctest runs but not the
-    test build.
+    test build. `base` is null, a workspace base derivation or `{ flake = ref; }`;
+    a run on a workspace base built from another source carries the guard.
   */
   plan =
     {
@@ -134,30 +142,40 @@ in
       base,
     }:
     let
-      chosen = chooseBase {
+      named = baseModule.candidate { inherit base subcommand profile; };
+      chosen = baseModule.chooseBase {
         treeDeps = deps profile;
-        candidate = base;
+        inherit (named) candidate;
+        recipe = bases { inherit subcommand profile; };
       };
-      onBase = {
+      request = {
         inherit profile cargoArgs;
-        cargoArtifacts = chosen.artifacts;
+        base = chosen;
       };
-      nextestBase = if base == null && cargoArgs == [ ] then testBuild profile else chosen.artifacts;
+      # The gate's nextest run inherits the test build of its own source.
+      nextestBase =
+        if base == null && cargoArgs == [ ] then
+          {
+            artifacts = testBuild profile;
+            source = testSrc;
+          }
+        else
+          chosen;
       bySubcommand = {
         test = {
-          artifacts = nextestBase;
+          inherit (nextestBase) artifacts;
           runs = [
-            (nextest (onBase // { cargoArtifacts = nextestBase; }))
+            (nextest (request // { base = nextestBase; }))
           ]
-          ++ lib.optional (doctestArgs != null) (doctest (onBase // { cargoArgs = doctestArgs; }));
+          ++ lib.optional (doctestArgs != null) (doctest (request // { cargoArgs = doctestArgs; }));
         };
         build = {
           inherit (chosen) artifacts;
-          runs = [ (package onBase) ];
+          runs = [ (package request) ];
         };
         clippy = {
           inherit (chosen) artifacts;
-          runs = [ (clippy onBase) ];
+          runs = [ (clippy request) ];
         };
       };
       planned =
@@ -166,7 +184,7 @@ in
     in
     {
       inherit (planned) runs artifacts;
-      inherit (chosen) notes;
+      notes = named.notes ++ chosen.notes;
       inherit sourceEntries;
       profileDir = selection.profileDir profile;
     };
@@ -175,14 +193,7 @@ in
     The workspace base this tree offers later runs of `subcommand` in `profile`:
     the test build for test and build, the clippy check's output for clippy.
   */
-  bases =
-    { subcommand, profile }:
-    {
-      test = testBuild profile;
-      build = testBuild profile;
-      clippy = clippy (defaultRequest profile // { cargoArtifacts = deps profile; });
-    }
-    .${subcommand};
+  inherit bases;
 
   /**
     The dependency base of `profile`.

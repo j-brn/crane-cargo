@@ -1,16 +1,100 @@
 # The base a run inherits.
+{ lib, pkgs }:
+let
+  dependencyBase = treeDeps: notes: {
+    artifacts = treeDeps;
+    source = null;
+    inherit notes;
+  };
+in
 {
   /**
-    Chooses the base of a run: the dependency base `treeDeps` of the working
-    tree, or the workspace base `candidate`.
+    The derivation a request's `base` names, with notes for the user: `null`,
+    a base derivation, or `{ flake = ref; }`, whose
+    `legacyPackages.<system>.crane-cargo.bases` gives the base of `subcommand`
+    in `profile`. A flake without that attribute names no base.
   */
-  chooseBase =
-    { treeDeps, candidate }:
-    if candidate == null then
+  candidate =
+    {
+      base,
+      subcommand,
+      profile,
+    }:
+    let
+      bases =
+        (builtins.getFlake base.flake).legacyPackages.${pkgs.stdenv.hostPlatform.system}.crane-cargo.bases
+          or null;
+      fromFlake =
+        if bases == null then
+          {
+            candidate = null;
+            notes = [
+              "crane-cargo: ${base.flake} offers no crane-cargo bases; the run inherits the dependency base"
+            ];
+          }
+        else
+          {
+            candidate = bases { inherit subcommand profile; };
+            notes = [ ];
+          };
+    in
+    if base == null || lib.isDerivation base then
       {
-        artifacts = treeDeps;
+        candidate = base;
         notes = [ ];
       }
     else
-      throw "crane-cargo: a workspace base is not implemented";
+      lib.throwIfNot (
+        base ? flake
+      ) "crane-cargo: a base is null, a derivation or { flake = ref; }" fromFlake;
+
+  /**
+    Chooses the base of a run: the workspace base `candidate` when it was built
+    on the dependency base `treeDeps` of the working tree by `recipe`, the
+    working tree's own base derivation, from the candidate's source; else
+    `treeDeps` with a note. A base carries its source and its dependency base as
+    crane's `src` and `cargoArtifacts` attributes. Returns
+    `{ artifacts; source; notes; }`, where `source` is null for the dependency
+    base.
+  */
+  chooseBase =
+    {
+      treeDeps,
+      candidate,
+      recipe,
+    }:
+    let
+      recordsInputs = candidate ? src && candidate ? cargoArtifacts;
+      sameDeps = (candidate.cargoArtifacts.drvPath or null) == treeDeps.drvPath;
+      sameRecipe =
+        (recipe.overrideAttrs (_: {
+          inherit (candidate) src;
+        })).drvPath == candidate.drvPath;
+    in
+    if candidate == null then
+      dependencyBase treeDeps [ ]
+    else if !recordsInputs then
+      dependencyBase treeDeps [
+        "crane-cargo: the base ${candidate.name} does not record its source and dependency base; the run inherits the dependency base"
+      ]
+    else if !sameDeps then
+      dependencyBase treeDeps [
+        "crane-cargo: the base ${candidate.name} was built on other dependencies; the run inherits the dependency base"
+      ]
+    else if !sameRecipe then
+      dependencyBase treeDeps [
+        "crane-cargo: the base ${candidate.name} was built by another recipe; the run inherits the dependency base"
+      ]
+    else
+      {
+        artifacts = candidate;
+        source = candidate.src;
+        notes = [ ];
+      };
+
+  /**
+    The base of a run without a workspace base: the dependency base
+    `treeDeps`, with `notes` for the user.
+  */
+  inherit dependencyBase;
 }

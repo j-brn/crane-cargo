@@ -24,6 +24,11 @@
 let
   pkgs = craneLib.callPackage ({ pkgs }: pkgs) { };
   inherit (pkgs) lib;
+  cli = import ./cli.nix {
+    inherit lib;
+    craneLib = mkCraneLib pkgs;
+    src = cliSource;
+  };
   planned = import ./plan.nix {
     inherit
       lib
@@ -42,15 +47,12 @@ let
         overrides
         ;
     };
-    inherit (import ./base.nix) chooseBase;
+    baseModule = import ./base.nix { inherit lib pkgs; };
+    guardModule = import ./guard.nix { inherit lib pkgs cli; };
   };
 in
 {
   checks = import ./checks.nix { inherit planned; };
   inherit (planned) plan bases;
-  cli = import ./cli.nix {
-    inherit lib;
-    craneLib = mkCraneLib pkgs;
-    src = cliSource;
-  };
+  inherit cli;
 }

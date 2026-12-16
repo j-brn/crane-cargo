@@ -90,8 +90,318 @@ let
       (builtins.head (defaultWorkspace.plan (request // { profile = "../x"; })).runs).drvPath
     ) "an unsafe profile is accepted";
     pkgs.runCommand "plan-assertions" { } ''touch "$out"'';
+
+  # Runs on a workspace base built from the unedited fixture, over a copy of the
+  # fixture with a shell edit applied in its workspace directory. The copy keeps
+  # the name "source", since cargo's fingerprints hold the unpacked path.
+  fixtureArgs = fixture.lib.workspaceArgs pkgs;
+  testBase = checks.testBuild;
+
+  editTree =
+    edit: tree:
+    pkgs.runCommand "source" { } ''
+      cp -r --no-preserve=mode ${tree} "$out"
+      cd "$out/workspace"
+      ${edit}
+    '';
+
+  editedWorkspace =
+    edit: args:
+    workspaceWith (
+      args
+      // {
+        src = editTree edit fixtureArgs.src;
+        testSrc = editTree edit fixtureArgs.testSrc;
+      }
+    );
+
+  runsOn =
+    {
+      name,
+      edit,
+      base ? testBase,
+      args ? { },
+      extra ? { },
+    }:
+    let
+      planned = (editedWorkspace edit args).plan (request // { inherit base; } // extra);
+    in
+    lib.throwIfNot (planned.artifacts.drvPath == base.drvPath)
+      "scenario ${name} does not inherit its base: ${toString planned.notes}"
+      (
+        lib.throwIfNot (lib.all (
+          run: lib.elem "guard" run.outputs
+        ) planned.runs) "scenario ${name} has a run without the guard" planned.runs
+      );
+
+  passes =
+    name: run:
+    pkgs.runCommand "guard-${name}" { } ''
+      test -e ${run}
+      test -f ${run.guard} && test ! -s ${run.guard}
+      touch "$out"
+    '';
+
+  failsWith =
+    name: run: pattern:
+    pkgs.runCommand "guard-${name}" { } ''
+      grep -E -- ${lib.escapeShellArg pattern} ${pkgs.testers.testBuildFailure run}/testBuildFailure.log
+      touch "$out"
+    '';
+
+  failedTest = test: "FAIL .*${test}";
+
+  setLine =
+    file: from: to:
+    "sed -i 's/${from}/${to}/' ${file}";
+  main = "crates/app/src/main.rs";
+  leafLib = "crates/leaf/src/lib.rs";
+  generatedLib = "crates/generated/src/lib.rs";
+  dataList = ''\["alpha.txt", "beta.txt"\]'';
+
+  addedTest = expected: ''
+    cat >> ${leafLib} <<'EOF'
+
+    #[test]
+    fn added() {
+        assert_eq!(increment(5), ${expected}, "the added test ran");
+    }
+    EOF
+  '';
+  onlyAdded.cargoArgs = [
+    "--workspace"
+    "-E"
+    "test(added)"
+  ];
+
+  fixtureEdit = ''
+    [ ! -d crates/app/fixtures ] || printf 'changed input\n' > crates/app/fixtures/input.txt
+  '';
+  buildScriptEdit =
+    setLine "crates/generated/build.rs" "entries.sort();"
+      ''entries.push("extra".to_owned()); entries.sort();'';
+  dataDeletion = "rm crates/generated/data/beta.txt";
+  wordsEdit = "printf 'plum\\n' >> crates/app/words.txt";
+  greetingEdit = "printf 'changed greeting\\n' > ../shared/greeting.txt";
+  retarget = ''
+    printf '%s\n' '//! Module reached through the retargeted symlink.' "" '/// Name of the file the symlink points to.' 'pub const NAME: &str = "other";' > crates/app/linked/other.rs
+    ln -sfn ../linked/other.rs crates/app/src/linked.rs
+  '';
+  incrementEdit = setLine leafLib "value + 1" "value + 2";
+
+  # Each edit with its consistent version, which passes, and the version a stale
+  # base would pass, which must fail for the reason in `pattern`.
+  edits = {
+    leaf-new-test = {
+      pass = addedTest "6";
+      fail = addedTest "7";
+      pattern = "the added test ran";
+      extra = onlyAdded;
+    };
+    runtime-fixture = {
+      pass = fixtureEdit + setLine main "runtime input" "changed input";
+      fail = fixtureEdit;
+      pattern = failedTest "runtime_fixture_is_readable";
+    };
+    build-script = {
+      pass =
+        buildScriptEdit + "\n" + setLine generatedLib dataList ''["alpha.txt", "beta.txt", "extra"]'';
+      fail = buildScriptEdit;
+      pattern = failedTest "lists_data_files";
+    };
+    rerun-dir-deletion = {
+      pass = dataDeletion + "\n" + setLine generatedLib dataList ''["alpha.txt"]'';
+      fail = dataDeletion;
+      pattern = failedTest "lists_data_files";
+    };
+    proc-macro-input = {
+      pass = wordsEdit + "\n" + setLine main ''\["apple", "pear"\]'' ''["apple", "pear", "plum"]'';
+      fail = wordsEdit;
+      pattern = failedTest "words_come_from_the_macro";
+    };
+    include-outside-root = {
+      pass = greetingEdit + "\n" + setLine main "hello from outside the workspace" "changed greeting";
+      fail = greetingEdit;
+      pattern = failedTest "greeting_comes_from_outside_the_workspace";
+    };
+    symlink-retarget = {
+      pass = retarget + setLine main ''linked::NAME, "plain"'' ''linked::NAME, "other"'';
+      fail = retarget;
+      pattern = failedTest "linked_module_is_compiled";
+    };
+    deleted-source = {
+      pass = "rm crates/leaf/src/extra.rs\nsed -i '/^pub mod extra;$/d' ${leafLib}";
+      fail = "rm crates/leaf/src/extra.rs";
+      pattern = "file not found for module `extra`";
+    };
+  };
+
+  editScenarios = lib.concatMapAttrs (
+    name:
+    {
+      pass,
+      fail,
+      pattern,
+      extra ? { },
+    }:
+    {
+      "guard-${name}" = passes name (
+        builtins.head (runsOn {
+          inherit name extra;
+          edit = pass;
+        })
+      );
+      "guard-${name}-fails" = failsWith "${name}-fails" (builtins.head (runsOn {
+        name = "${name}-fails";
+        inherit extra;
+        edit = fail;
+      })) pattern;
+    }
+  ) edits;
+
+  doctestRuns =
+    name: edit:
+    runsOn {
+      inherit name edit;
+      extra.doctestArgs = [ ];
+    };
+  incrementTwo = lib.concatStringsSep "\n" [
+    incrementEdit
+    (setLine leafLib "increment(1), 2)" "increment(1), 3)")
+    (setLine leafLib "increment(2), 3)" "increment(2), 4)")
+  ];
+
+  clippyBase = checks.clippy;
+  clippyRun =
+    name: edit:
+    builtins.head (runsOn {
+      inherit name edit;
+      base = clippyBase;
+      extra.subcommand = "clippy";
+    });
+  needlessReturn = ''
+    cat >> ${leafLib} <<'EOF'
+
+    /// Doubles `value`.
+    pub fn doubled(value: u32) -> u32 {
+        return value * 2;
+    }
+    EOF
+  '';
+
+  # The caller's postUnpack leaves the record step in another directory than cargo's.
+  postUnpackElsewhere =
+    let
+      args.commonArgs.postUnpack = ''
+        cd "$sourceRoot"
+        sourceRoot=workspace
+      '';
+      base = (workspaceWith args).bases {
+        subcommand = "test";
+        profile = "dev";
+      };
+      inherit (edits.include-outside-root) pass fail pattern;
+    in
+    {
+      pass = {
+        name = "postunpack-directory";
+        edit = pass;
+        inherit args base;
+      };
+      fail = {
+        name = "postunpack-directory-fails";
+        edit = fail;
+        inherit args base;
+      };
+      inherit pattern;
+    };
+
+  buildRun = builtins.head (runsOn {
+    name = "build";
+    edit = incrementEdit;
+    extra.subcommand = "build";
+  });
+
+  retarredBase =
+    pkgs.runCommand "fixture-retarred-base"
+      {
+        nativeBuildInputs = [ pkgs.zstd ];
+        inherit (testBase) src cargoArtifacts;
+      }
+      ''
+        mkdir target "$out"
+        for archive in ${testBase.cargoArtifacts}/target.tar.zst ${testBase}/target.tar.zst; do
+          zstd -d "$archive" --stdout | tar -x -C target
+        done
+        find target -exec touch {} +
+        tar -c -C target . | zstd -o "$out/target.tar.zst"
+      '';
+
+  guardModule = import ../nix/guard.nix {
+    inherit lib pkgs;
+    cli = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  };
+  testOn =
+    workspace: base:
+    workspace.plan (
+      request
+      // {
+        inherit base;
+        cargoArgs = [
+          "-p"
+          "leaf"
+        ];
+      }
+    );
+  onOtherDeps = testOn defaultWorkspace (
+    extraArgs.bases {
+      subcommand = "test";
+      profile = "dev";
+    }
+  );
+  onUnrecorded = testOn defaultWorkspace pkgs.hello;
+  onFlakeWithoutBases = testOn defaultWorkspace {
+    flake = builtins.unsafeDiscardStringContext "path:${nixpkgs.outPath}?narHash=${nixpkgs.narHash}";
+  };
+  onSameSource = testOn defaultWorkspace testBase;
+  onEditedTree = testOn (editedWorkspace incrementEdit { }) testBase;
+  onOtherRecipe = testOn defaultWorkspace (
+    (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).bases {
+      subcommand = "test";
+      profile = "dev";
+    }
+  );
+  depsPath = defaultWorkspace.checks.deps.drvPath;
+
+  baseAssertions =
+    assert lib.assertMsg (
+      onOtherDeps.artifacts.drvPath == depsPath && onOtherDeps.notes != [ ]
+    ) "a base on other dependencies is inherited";
+    assert lib.assertMsg (
+      onUnrecorded.artifacts.drvPath == depsPath && onUnrecorded.notes != [ ]
+    ) "a base without its source and dependency base is inherited";
+    assert lib.assertMsg (
+      onFlakeWithoutBases.artifacts.drvPath == depsPath && onFlakeWithoutBases.notes != [ ]
+    ) "a flake without crane-cargo bases yields a base";
+    assert lib.assertMsg (
+      onSameSource.artifacts.drvPath == testBase.drvPath
+      && !lib.elem "guard" (builtins.head onSameSource.runs).outputs
+    ) "a run on a base of its own source is not plain";
+    assert lib.assertMsg (
+      onEditedTree.artifacts.drvPath == testBase.drvPath && onEditedTree.notes == [ ]
+    ) "a base built by the tree's own recipe from another source is not inherited";
+    assert lib.assertMsg (
+      onOtherRecipe.artifacts.drvPath == depsPath && onOtherRecipe.notes != [ ]
+    ) "a base built by another recipe is inherited";
+    assert lib.assertMsg (fails (guardModule.checkGuard checks.nextest)
+      .drvPath) "a run without the guard passes the guard assertion";
+    assert lib.assertMsg (
+      (guardModule.checkGuard buildRun).drvPath == buildRun.drvPath
+    ) "a guarded run fails the guard assertion";
+    pkgs.runCommand "base-assertions" { } ''touch "$out"'';
 in
 lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
+// editScenarios
 // {
   fixture-artifacts = pkgs.runCommand "fixture-artifacts" { } ''
     test -e ${checks.testBuild}/target.tar.zst
@@ -99,4 +409,50 @@ lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
     touch "$out"
   '';
   plan-assertions = assertions;
+  base-assertions = baseAssertions;
+
+  guard-doctest = passes "doctest" (builtins.elemAt (doctestRuns "doctest" incrementTwo) 1);
+  guard-doctest-fails = failsWith "doctest-fails" (builtins.elemAt (doctestRuns "doctest-fails" (
+    incrementEdit + "\n" + setLine leafLib "increment(2), 3)" "increment(2), 4)"
+  )) 1) "src/lib.rs - increment";
+
+  guard-clippy = passes "clippy" (clippyRun "clippy" incrementEdit);
+  guard-clippy-fails =
+    failsWith "clippy-fails" (clippyRun "clippy-fails" needlessReturn)
+      "unneeded `return` statement";
+
+  guard-build = pkgs.runCommand "guard-build" { } ''
+    test -f ${buildRun.guard}
+    ${buildRun}/bin/app | grep -F 'workspace 3 '
+    touch "$out"
+  '';
+
+  guard-retarred-base-fails = failsWith "retarred-base-fails" (
+    (builtins.head (runsOn {
+      name = "retarred-base";
+      edit = incrementEdit;
+    })).overrideAttrs
+      (_: {
+        cargoArtifacts = retarredBase;
+      })
+  ) "the inherited artifacts are not older than the stamped sources";
+
+  # Sources aged back after stamp leave cargo reporting the changed package as fresh,
+  # which only verify catches.
+  guard-verify-fails = failsWith "verify-fails" (
+    (builtins.head (runsOn {
+      name = "verify-fails";
+      edit = incrementEdit;
+    })).overrideAttrs
+      (_: {
+        preCheck = "find crates/leaf -exec touch -h -d @1 {} +";
+      })
+  ) "reported fresh although";
+
+  guard-postunpack-directory = passes "postunpack-directory" (
+    builtins.head (runsOn postUnpackElsewhere.pass)
+  );
+  guard-postunpack-directory-fails = failsWith "postunpack-directory-fails" (builtins.head (
+    runsOn postUnpackElsewhere.fail
+  )) postUnpackElsewhere.pattern;
 }

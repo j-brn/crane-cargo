@@ -1,39 +1,55 @@
 //! The guard that runs inside the sandbox when a run inherits a workspace base.
 
-use anyhow::{Result, bail};
+mod build_script;
+mod dep_info;
+mod record;
+mod stamp;
+mod state;
+mod verify;
 
-/// Lists the paths that differ between the run's source and the base's source.
-///
-/// # Errors
-///
-/// Fails while the step is not implemented.
-pub(crate) fn record() -> Result<()> {
-    bail!("crane-cargo guard record is not implemented")
+use std::path::{Component, Path, PathBuf};
+
+pub(crate) use record::record;
+pub(crate) use stamp::{precondition, stamp};
+pub(crate) use verify::verify;
+
+fn normalize(base: &Path, path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+
+    for component in base.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+
+    out
 }
 
-/// Gives the recorded paths a current modification time.
-///
-/// # Errors
-///
-/// Fails while the step is not implemented.
-pub(crate) fn stamp() -> Result<()> {
-    bail!("crane-cargo guard stamp is not implemented")
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Fails when the inherited artifacts are not older than every stamped path.
-///
-/// # Errors
-///
-/// Fails while the step is not implemented.
-pub(crate) fn precondition() -> Result<()> {
-    bail!("crane-cargo guard precondition is not implemented")
-}
+    #[test]
+    fn relative_paths_join_onto_the_base() {
+        assert_eq!(
+            normalize(Path::new("/a/b"), Path::new("c/./d")),
+            Path::new("/a/b/c/d")
+        );
+    }
 
-/// Fails when cargo reported a unit as fresh although one of its inputs was recorded.
-///
-/// # Errors
-///
-/// Fails while the step is not implemented.
-pub(crate) fn verify() -> Result<()> {
-    bail!("crane-cargo guard verify is not implemented")
+    #[test]
+    fn parent_components_pop_and_stop_at_the_root() {
+        assert_eq!(
+            normalize(Path::new("/a/b"), Path::new("../../../x")),
+            Path::new("/x")
+        );
+        assert_eq!(
+            normalize(Path::new("/a"), Path::new("/p/q/../r")),
+            Path::new("/p/r")
+        );
+    }
 }

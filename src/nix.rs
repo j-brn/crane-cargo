@@ -1,0 +1,333 @@
+//! Everything `crane-cargo` asks of the `nix` command, and the Nix text it writes.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::process;
+use crate::request::{self, Request};
+
+/// What `plan` answers for a request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Plan {
+    pub(crate) runs: Vec<String>,
+    pub(crate) artifacts: String,
+    pub(crate) notes: Vec<String>,
+    pub(crate) profile_dir: String,
+    pub(crate) source_entries: Vec<String>,
+}
+
+/// Whether a build leaves a link to its output.
+pub(crate) enum OutLink {
+    None,
+    Root(PathBuf),
+}
+
+/// Whether a build uses the existing output or compares a rebuild with it.
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    Build,
+    Rebuild,
+}
+
+impl Plan {
+    // The plan comes from the repository's own flake, so each field is
+    // checked before the binary uses it.
+    fn validate(&self) -> Result<()> {
+        if !request::is_name(&self.profile_dir) {
+            bail!(
+                "plan field profileDir is not one plain name: {:?}",
+                self.profile_dir
+            );
+        }
+
+        for drv in &self.runs {
+            if !is_derivation_path(drv) {
+                bail!("plan field runs holds a non-derivation path: {drv:?}");
+            }
+        }
+        if !is_derivation_path(&self.artifacts) {
+            bail!(
+                "plan field artifacts is not a derivation path: {:?}",
+                self.artifacts
+            );
+        }
+
+        for entry in &self.source_entries {
+            let path = Path::new(entry);
+            let escapes =
+                path.is_absolute() || path.components().any(|c| c == Component::ParentDir);
+            if entry.is_empty() || escapes {
+                bail!("plan field sourceEntries holds an unusable path: {entry:?}");
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn is_derivation_path(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("/nix/store/") else {
+        return false;
+    };
+    let Some((hash, name)) = rest.split_at_checked(32) else {
+        return false;
+    };
+    let Some(name) = name.strip_prefix('-').and_then(|n| n.strip_suffix(".drv")) else {
+        return false;
+    };
+
+    hash.chars()
+        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+        && !name.is_empty()
+        && !name.contains('/')
+}
+
+fn escape_string(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace("${", "\\${")
+}
+
+fn request_expression(request: &Request) -> String {
+    let json = serde_json::to_string(request).expect("a request always serialises");
+
+    format!("builtins.fromJSON \"{}\"", escape_string(&json))
+}
+
+fn apply_expression(request: &Request) -> String {
+    format!(
+        "plan: let p = plan ({}); in {{ runs = map (r: r.drvPath) p.runs; \
+         artifacts = p.artifacts.drvPath; inherit (p) notes profileDir sourceEntries; }}",
+        request_expression(request)
+    )
+}
+
+/// The locked flake reference of `revision` in the flake at `url`.
+pub(crate) fn flake_reference(url: &str, revision: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+
+    format!("{url}{separator}rev={revision}")
+}
+
+/// The system the plan is evaluated for.
+pub(crate) fn system() -> Result<String> {
+    let output = process::stdout(Command::new("nix").args(["config", "show", "system"]))?;
+
+    Ok(process::text(&output))
+}
+
+/// The resolved flake reference of the flake in the working directory.
+pub(crate) fn resolved_url() -> Result<String> {
+    let output = process::stdout(Command::new("nix").args(["flake", "metadata", "--json", "."]))?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output).context("cannot read the flake metadata")?;
+
+    metadata["resolvedUrl"]
+        .as_str()
+        .map(str::to_owned)
+        .context("the flake metadata has no resolvedUrl")
+}
+
+/// Evaluates the plan of `request` for `system`.
+pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Plan> {
+    let attribute = format!(".#legacyPackages.{system}.crane-cargo.plan");
+    let output = process::stdout(
+        Command::new("nix")
+            .args(["eval", "--json", &attribute, "--apply"])
+            .arg(apply_expression(request)),
+    )?;
+    let plan: Plan = serde_json::from_slice(&output).context("cannot read the plan")?;
+    plan.validate()?;
+
+    Ok(plan)
+}
+
+fn installable(derivation: &str) -> String {
+    format!("{derivation}^*")
+}
+
+/// Whether every output of the derivation is in the store.
+pub(crate) fn outputs_valid(derivation: &str) -> bool {
+    Command::new("nix")
+        .arg("path-info")
+        .arg(installable(derivation))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Builds the derivations with live logs and returns their output paths.
+pub(crate) fn build(
+    derivations: &[String],
+    mode: Mode,
+    out_link: &OutLink,
+) -> Result<Vec<PathBuf>> {
+    let mut command = Command::new("nix");
+    command.args(["build", "-L", "--print-out-paths"]);
+
+    if matches!(mode, Mode::Rebuild) {
+        command.arg("--rebuild");
+    }
+
+    match out_link {
+        OutLink::None => command.arg("--no-link"),
+        OutLink::Root(link) => {
+            if let Some(parent) = link.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+
+            command.arg("--out-link").arg(link)
+        }
+    };
+
+    let paths = process::stdout_live(command.args(derivations.iter().map(|d| installable(d))))?;
+
+    Ok(process::text(&paths).lines().map(PathBuf::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Plan, apply_expression, escape_string, flake_reference, installable, is_derivation_path,
+        request_expression,
+    };
+    use crate::request::{Base, Request, Subcommand};
+
+    fn request(cargo_args: Vec<String>) -> Request {
+        Request {
+            subcommand: Subcommand::Test,
+            profile: "dev".into(),
+            cargo_args,
+            doctest_args: None,
+            base: Some(Base {
+                flake: "git+file:///r?rev=1".into(),
+                revision: "1".into(),
+            }),
+        }
+    }
+
+    fn plan() -> Plan {
+        Plan {
+            runs: vec![format!("/nix/store/{}-x.drv", "a".repeat(32))],
+            artifacts: format!("/nix/store/{}-y-1.0.drv", "0".repeat(32)),
+            notes: Vec::new(),
+            profile_dir: "debug".into(),
+            source_entries: vec!["src".into(), "Cargo.toml".into()],
+        }
+    }
+
+    #[test]
+    fn escapes_backslash_quote_and_interpolation() {
+        assert_eq!(escape_string(r#"a\b"c${d}$e"#), r#"a\\b\"c\${d}$e"#);
+        assert_eq!(escape_string("$${x}"), "$\\${x}");
+        assert_eq!(escape_string(r"\${"), r"\\\${");
+    }
+
+    #[test]
+    fn request_with_hostile_filter_stays_inside_the_string() {
+        let nix = request_expression(&request(vec!["-E".into(), r#"x" + ${y} + "\"#.into()]));
+        let inner = nix
+            .strip_prefix("builtins.fromJSON \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("wrapped in fromJSON");
+        let unescaped = inner
+            .replace("\\\\", "")
+            .replace("\\\"", "")
+            .replace("\\${", "");
+
+        assert!(!unescaped.contains('"'));
+        assert!(!unescaped.contains("${"));
+        assert!(inner.contains("cargoArgs") && inner.contains("doctestArgs"));
+        assert!(!inner.contains("revision"));
+    }
+
+    #[test]
+    fn apply_expression_projects_derivation_paths() {
+        let expression = apply_expression(&request(Vec::new()));
+
+        assert!(expression.starts_with("plan: let p = plan (builtins.fromJSON \""));
+        assert!(expression.contains("map (r: r.drvPath) p.runs"));
+        assert!(expression.contains("artifacts = p.artifacts.drvPath"));
+    }
+
+    #[test]
+    fn flake_reference_appends_with_question_mark_or_ampersand() {
+        assert_eq!(
+            flake_reference("git+file:///r", "abc"),
+            "git+file:///r?rev=abc"
+        );
+        assert_eq!(
+            flake_reference("git+file:///r?dir=sub", "abc"),
+            "git+file:///r?dir=sub&rev=abc"
+        );
+    }
+
+    #[test]
+    fn installable_selects_every_output() {
+        assert_eq!(installable("/nix/store/a.drv"), "/nix/store/a.drv^*");
+    }
+
+    #[test]
+    fn derivation_paths_are_checked_strictly() {
+        let hash = "a".repeat(32);
+
+        assert!(is_derivation_path(&format!("/nix/store/{hash}-x.drv")));
+        assert!(!is_derivation_path(&format!("/nix/store/{hash}-x")));
+        assert!(!is_derivation_path(&format!("/nix/store/{hash}-.drv")));
+        assert!(!is_derivation_path(&format!("/nix/store/{hash}-a/b.drv")));
+        assert!(!is_derivation_path(&format!(
+            "/nix/store/{}-x.drv",
+            "A".repeat(32)
+        )));
+        assert!(!is_derivation_path(&format!(
+            "/nix/store/{}-x.drv",
+            "a".repeat(31)
+        )));
+        assert!(!is_derivation_path(&format!("/tmp/{hash}-x.drv")));
+        assert!(!is_derivation_path("é"));
+    }
+
+    #[test]
+    fn a_good_plan_validates() {
+        plan().validate().expect("valid");
+    }
+
+    #[test]
+    fn each_plan_field_is_checked() {
+        let mut dir = plan();
+        dir.profile_dir = "../x".into();
+        let mut nested = plan();
+        nested.profile_dir = "a/b".into();
+        let mut run = plan();
+        run.runs.push("/tmp/x.drv".into());
+        let mut artifacts = plan();
+        artifacts.artifacts = "x".into();
+        let mut absolute = plan();
+        absolute.source_entries.push("/etc".into());
+        let mut parent = plan();
+        parent.source_entries.push("a/../../b".into());
+        let mut empty = plan();
+        empty.source_entries.push(String::new());
+
+        for (field, bad) in [
+            ("profileDir", dir),
+            ("profileDir", nested),
+            ("runs", run),
+            ("artifacts", artifacts),
+            ("sourceEntries", absolute),
+            ("sourceEntries", parent),
+            ("sourceEntries", empty),
+        ] {
+            let message = bad.validate().expect_err("invalid").to_string();
+
+            assert!(message.contains(field), "{field}: {message}");
+        }
+    }
+}

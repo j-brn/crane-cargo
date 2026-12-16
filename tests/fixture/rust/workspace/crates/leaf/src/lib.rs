@@ -1,5 +1,7 @@
 //! Leaf crate of the fixture workspace.
 
+pub mod extra;
+
 /// Adds one to `value`.
 ///
 /// ```
