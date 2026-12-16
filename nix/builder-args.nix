@@ -91,7 +91,7 @@ let
     builder: cargoArgs:
     lib.escapeShellArgs (if cargoArgs == [ ] then defaults.${builder} else cargoArgs);
 
-  builderArgs = {
+  perBuilder = {
     deps = _: {
       cargoExtraArgs = "${locked} ${lib.escapeShellArgs defaults.deps}";
     };
@@ -126,7 +126,7 @@ in
   craneArgs =
     builder:
     { profile, cargoArgs }:
-    builderArgs.${builder} cargoArgs
+    perBuilder.${builder} cargoArgs
     // {
       CARGO_PROFILE = craneProfile (checkedProfile profile);
     }

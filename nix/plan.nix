@@ -7,7 +7,7 @@
   sourceRoot,
   commonArgs,
   checkArgs,
-  selection,
+  builderArgs,
   baseModule,
   guardModule,
 }:
@@ -27,7 +27,7 @@ let
   };
 
   deps =
-    profile: craneLib.buildDepsOnly (srcArgs // selection.craneArgs "deps" (defaultRequest profile));
+    profile: craneLib.buildDepsOnly (srcArgs // builderArgs.craneArgs "deps" (defaultRequest profile));
 
   testBuild =
     profile:
@@ -36,7 +36,7 @@ let
       // {
         cargoArtifacts = deps profile;
       }
-      // selection.craneArgs "testBuild" (defaultRequest profile)
+      // builderArgs.craneArgs "testBuild" (defaultRequest profile)
     )).overrideAttrs
       (old: {
         pname = "${lib.removeSuffix "-nextest" old.pname}-test-build";
@@ -66,7 +66,7 @@ let
         withLlvmCov = false;
       }
       // withoutArtifacts
-      // selection.craneArgs "nextest" { inherit profile cargoArgs; }
+      // builderArgs.craneArgs "nextest" { inherit profile cargoArgs; }
     );
 
   doctest =
@@ -76,7 +76,7 @@ let
       base,
     }:
     onBase "doctest" craneLib.cargoDocTest base (
-      runArgs // withoutArtifacts // selection.craneArgs "doctest" { inherit profile cargoArgs; }
+      runArgs // withoutArtifacts // builderArgs.craneArgs "doctest" { inherit profile cargoArgs; }
     );
 
   clippy =
@@ -89,7 +89,7 @@ let
       srcArgs
       # Only the check's own clippy run is a base for later runs.
       // lib.optionalAttrs (cargoArgs != [ ] || base.source != null) withoutArtifacts
-      // selection.craneArgs "clippy" { inherit profile cargoArgs; }
+      // builderArgs.craneArgs "clippy" { inherit profile cargoArgs; }
     );
 
   package =
@@ -103,7 +103,7 @@ let
       // {
         doCheck = false;
       }
-      // selection.craneArgs "package" { inherit profile cargoArgs; }
+      // builderArgs.craneArgs "package" { inherit profile cargoArgs; }
     );
 
   bases =
@@ -186,7 +186,7 @@ in
       inherit (planned) runs artifacts;
       notes = named.notes ++ chosen.notes;
       inherit sourceEntries;
-      profileDir = selection.profileDir profile;
+      profileDir = builderArgs.profileDir profile;
     };
 
   /**
@@ -203,5 +203,5 @@ in
   /**
     The fmt check.
   */
-  fmt = craneLib.cargoFmt (srcArgs // selection.fmtArgs);
+  fmt = craneLib.cargoFmt (srcArgs // builderArgs.fmtArgs);
 }

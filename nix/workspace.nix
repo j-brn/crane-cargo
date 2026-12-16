@@ -41,7 +41,7 @@ let
       commonArgs
       checkArgs
       ;
-    selection = import ./selection.nix {
+    builderArgs = import ./builder-args.nix {
       inherit
         lib
         commonArgs
