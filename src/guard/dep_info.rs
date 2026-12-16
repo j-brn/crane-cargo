@@ -61,27 +61,52 @@ fn split_dependencies(deps: &str) -> Vec<String> {
     paths
 }
 
-/// The dependency paths of one dep-info file, resolved against `workspace_root` and normalised.
-///
-/// # Errors
-///
-/// Fails when the file cannot be read.
-pub(crate) fn read(file: &Path, workspace_root: &Path) -> Result<BTreeSet<PathBuf>> {
-    let text = fs::read_to_string(file)
-        .with_context(|| format!("cannot read the dep-info file {}", file.display()))?;
-
-    Ok(parse(&text)
-        .iter()
-        .map(|path| normalize(workspace_root, Path::new(path)))
-        .collect())
+/// The inputs one unit's dep-info file names, resolved and normalised.
+pub(crate) struct DepInfo {
+    paths: BTreeSet<PathBuf>,
 }
 
-/// The dep-info file of the unit that produced `filenames`, when one can be found.
-///
-/// # Errors
-///
-/// Fails when a directory next to a filename cannot be read.
-pub(crate) fn locate(filenames: &[PathBuf]) -> Result<Option<PathBuf>> {
+impl DepInfo {
+    /// Reads the dep-info file of the unit that produced `filenames`, resolving its paths against
+    /// `workspace_root`. Gives `None` when no dep-info file can be found.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a directory next to a filename or the dep-info file cannot be read.
+    pub(crate) fn find(filenames: &[PathBuf], workspace_root: &Path) -> Result<Option<Self>> {
+        let Some(file) = locate(filenames)? else {
+            return Ok(None);
+        };
+
+        Self::read(&file, workspace_root).map(Some)
+    }
+
+    fn read(file: &Path, workspace_root: &Path) -> Result<Self> {
+        let text = fs::read_to_string(file)
+            .with_context(|| format!("cannot read the dep-info file {}", file.display()))?;
+        let paths = parse(&text)
+            .iter()
+            .map(|path| normalize(workspace_root, Path::new(path)))
+            .collect();
+
+        Ok(Self { paths })
+    }
+
+    /// The paths of `recorded` that the unit names as inputs.
+    pub(crate) fn named_among<'a>(
+        &'a self,
+        recorded: &'a BTreeSet<PathBuf>,
+    ) -> impl Iterator<Item = &'a PathBuf> {
+        self.paths.intersection(recorded)
+    }
+
+    /// Whether the unit names `path` as an input.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.paths.contains(path)
+    }
+}
+
+fn locate(filenames: &[PathBuf]) -> Result<Option<PathBuf>> {
     if let Some(found) = filenames.iter().find_map(|file| beside(file)) {
         return Ok(Some(found));
     }
@@ -254,16 +279,19 @@ mod tests {
             "t: crates/app/src/../../../../shared/greeting.txt /abs/p.rs src/lib.rs\n",
         )
         .unwrap();
-        let paths = read(&file, Path::new("/ws/x")).unwrap();
+        let deps = DepInfo::read(&file, Path::new("/ws/x")).unwrap();
+        let recorded = BTreeSet::from([
+            PathBuf::from("/ws/shared/greeting.txt"),
+            PathBuf::from("/abs/p.rs"),
+            PathBuf::from("/ws/x/src/lib.rs"),
+            PathBuf::from("/ws/x/src/other.rs"),
+        ]);
 
-        assert_eq!(
-            paths,
-            BTreeSet::from([
-                PathBuf::from("/ws/shared/greeting.txt"),
-                PathBuf::from("/abs/p.rs"),
-                PathBuf::from("/ws/x/src/lib.rs"),
-            ])
-        );
+        assert_eq!(deps.named_among(&recorded).count(), 3);
+        assert!(deps.contains(Path::new("/ws/shared/greeting.txt")));
+        assert!(deps.contains(Path::new("/abs/p.rs")));
+        assert!(deps.contains(Path::new("/ws/x/src/lib.rs")));
+        assert!(!deps.contains(Path::new("/ws/x/src/other.rs")));
     }
 
     #[test]

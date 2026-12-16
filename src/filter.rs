@@ -14,30 +14,32 @@ pub(crate) enum Changed {
     Filterset(String),
 }
 
-/// Maps the changed files, relative to `root`, to `members` and builds the
-/// filterset. `members` leaves out a package that sits at the workspace root.
-pub(crate) fn changed(members: &[&Member], root: &Path, files: &[String]) -> Changed {
-    let mut names = BTreeSet::new();
+impl Changed {
+    /// Maps the changed files, relative to `root`, to `members` and builds the
+    /// filterset. `members` leaves out a package that sits at the workspace root.
+    pub(crate) fn from_files(members: &[&Member], root: &Path, files: &[String]) -> Self {
+        let mut names = BTreeSet::new();
 
-    for file in files {
-        match workspace::longest_prefix(members.iter().copied(), &root.join(file)) {
-            Some(member) => {
-                names.insert(member.name.as_str());
+        for file in files {
+            match workspace::longest_prefix(members.iter().copied(), &root.join(file)) {
+                Some(member) => {
+                    names.insert(member.name.as_str());
+                }
+                None => return Self::Workspace,
             }
-            None => return Changed::Workspace,
         }
+
+        let terms: Vec<String> = names.iter().map(|name| format!("rdeps(={name})")).collect();
+
+        Self::Filterset(terms.join(" | "))
     }
-
-    let terms: Vec<String> = names.iter().map(|name| format!("rdeps(={name})")).collect();
-
-    Changed::Filterset(terms.join(" | "))
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{Changed, changed};
+    use super::Changed;
     use crate::workspace::Member;
 
     fn members(dirs: &[&str]) -> Vec<Member> {
@@ -50,7 +52,7 @@ mod tests {
         let refs: Vec<&Member> = members.iter().collect();
         let files: Vec<String> = paths.iter().copied().map(String::from).collect();
 
-        changed(&refs, Path::new("/r"), &files)
+        Changed::from_files(&refs, Path::new("/r"), &files)
     }
 
     #[test]
@@ -86,12 +88,12 @@ mod tests {
         ];
         let nested: Vec<&Member> = all.iter().filter(|m| m.dir != Path::new("/r")).collect();
 
-        let lock = changed(
+        let lock = Changed::from_files(
             &nested,
             Path::new("/r"),
             &["sub/x.rs", "Cargo.lock"].map(String::from),
         );
-        let inside = changed(&nested, Path::new("/r"), &["sub/x.rs"].map(String::from));
+        let inside = Changed::from_files(&nested, Path::new("/r"), &["sub/x.rs"].map(String::from));
 
         assert_eq!(lock, Changed::Workspace);
         assert_eq!(inside, Changed::Filterset("rdeps(=sub)".into()));

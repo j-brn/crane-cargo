@@ -76,45 +76,45 @@ impl Class {
                 | Self::PassValue
         )
     }
-}
 
-fn classify(name: &str) -> Result<Class> {
-    let class = match name {
-        "--base" => Class::Own(OwnFlag::Base),
-        "--changed" => Class::Own(OwnFlag::Changed),
-        "--rerun" => Class::Own(OwnFlag::Rerun),
-        "--add-untracked" => Class::Own(OwnFlag::AddUntracked),
-        "--release" | "-r" => Class::Release,
-        "--profile" => Class::Profile,
-        "-p" | "--package" => Class::Package,
-        "--exclude" => Class::Exclude,
-        "--workspace" | "--all" => Class::Workspace,
-        "--features" | "-F" => Class::SelectionValue,
-        "--all-features" | "--no-default-features" => Class::SelectionBare,
-        "-E" | "--filterset" => Class::Filterset,
-        "--bin" | "--test" | "--example" | "--bench" => Class::NarrowValue,
-        "--lib" | "--bins" | "--tests" | "--examples" | "--benches" => Class::NarrowBare,
-        "-j"
-        | "--jobs"
-        | "--build-jobs"
-        | "--test-threads"
-        | "--color"
-        | "--retries"
-        | "--status-level"
-        | "--final-status-level"
-        | "--failure-output"
-        | "--success-output"
-        | "--partition"
-        | "--run-ignored"
-        | "--max-fail"
-        | "--no-tests" => Class::PassValue,
-        _ => match rejection(name) {
-            Some(reason) => bail!("{name} is not supported: {reason}"),
-            None => Class::Other,
-        },
-    };
+    fn from_flag(name: &str) -> Result<Self> {
+        let class = match name {
+            "--base" => Self::Own(OwnFlag::Base),
+            "--changed" => Self::Own(OwnFlag::Changed),
+            "--rerun" => Self::Own(OwnFlag::Rerun),
+            "--add-untracked" => Self::Own(OwnFlag::AddUntracked),
+            "--release" | "-r" => Self::Release,
+            "--profile" => Self::Profile,
+            "-p" | "--package" => Self::Package,
+            "--exclude" => Self::Exclude,
+            "--workspace" | "--all" => Self::Workspace,
+            "--features" | "-F" => Self::SelectionValue,
+            "--all-features" | "--no-default-features" => Self::SelectionBare,
+            "-E" | "--filterset" => Self::Filterset,
+            "--bin" | "--test" | "--example" | "--bench" => Self::NarrowValue,
+            "--lib" | "--bins" | "--tests" | "--examples" | "--benches" => Self::NarrowBare,
+            "-j"
+            | "--jobs"
+            | "--build-jobs"
+            | "--test-threads"
+            | "--color"
+            | "--retries"
+            | "--status-level"
+            | "--final-status-level"
+            | "--failure-output"
+            | "--success-output"
+            | "--partition"
+            | "--run-ignored"
+            | "--max-fail"
+            | "--no-tests" => Self::PassValue,
+            _ => match rejection(name) {
+                Some(reason) => bail!("{name} is not supported: {reason}"),
+                None => Self::Other,
+            },
+        };
 
-    Ok(class)
+        Ok(class)
+    }
 }
 
 fn rejection(name: &str) -> Option<&'static str> {
@@ -143,7 +143,7 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         // A rejected flag splits too, so the rejection names it.
         Some(short)
             if token.len() > 2
-                && match classify(short) {
+                && match Class::from_flag(short) {
                     Ok(class) => class.takes_value(),
                     Err(_) => true,
                 } =>
@@ -154,52 +154,6 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         }
         _ => (token, None),
     }
-}
-
-/// Sorts the arguments after the subcommand. Own flags count anywhere before a
-/// literal `--`; everything from it on belongs to the cargo tool.
-///
-/// # Errors
-///
-/// Fails on a rejected flag, an own flag the subcommand does not have, a flag
-/// without its value or with one it does not take, and an invalid profile.
-pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Parsed> {
-    let mut parsed = Parsed {
-        own: OwnFlags::default(),
-        profile: String::new(),
-        cargo_args: Vec::new(),
-        selection: Selection::default(),
-        release: false,
-        named_profile: None,
-        narrowed: false,
-        has_filterset: false,
-        has_no_tests: false,
-    };
-    let mut tokens = args.iter();
-
-    while let Some(token) = tokens.next() {
-        if token == "--" {
-            let rest = tokens.as_slice();
-            parsed.narrowed |= rest.iter().any(|arg| !arg.starts_with('-'));
-            parsed.cargo_args.push(token.clone());
-            parsed.cargo_args.extend_from_slice(rest);
-            break;
-        }
-
-        let (name, attached) = split_flag(token);
-        let class = classify(name)?;
-        if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
-            bail!("{name} does not take a value");
-        }
-
-        let mut raw = vec![token.clone()];
-        let value = take_value(&class, name, attached, &mut tokens, &mut raw)?;
-
-        parsed.has_no_tests |= name == "--no-tests";
-        parsed.apply(subcommand, token, class, value, raw)?;
-    }
-
-    parsed.finish()
 }
 
 fn take_value(
@@ -226,6 +180,53 @@ fn take_value(
 }
 
 impl Parsed {
+    /// Sorts the arguments after the subcommand. Own flags count anywhere before a
+    /// literal `--`; everything from it on belongs to the cargo tool.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a rejected flag, an own flag the subcommand does not have, a flag
+    /// without its value or with one it does not take, and an invalid profile.
+    pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Self> {
+        let mut parsed = Self {
+            own: OwnFlags::default(),
+            profile: String::new(),
+            cargo_args: Vec::new(),
+            selection: Selection::default(),
+            release: false,
+            named_profile: None,
+            narrowed: false,
+            has_filterset: false,
+            has_no_tests: false,
+        };
+        let mut tokens = args.iter();
+
+        while let Some(token) = tokens.next() {
+            if token == "--" {
+                let rest = tokens.as_slice();
+                parsed.narrowed |= rest.iter().any(|arg| !arg.starts_with('-'));
+                parsed.cargo_args.push(token.clone());
+                parsed.cargo_args.extend_from_slice(rest);
+                break;
+            }
+
+            let (name, attached) = split_flag(token);
+            let class = Class::from_flag(name)?;
+
+            if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
+                bail!("{name} does not take a value");
+            }
+
+            let mut raw = vec![token.clone()];
+            let value = take_value(&class, name, attached, &mut tokens, &mut raw)?;
+
+            parsed.has_no_tests |= name == "--no-tests";
+            parsed.apply(subcommand, token, class, value, raw)?;
+        }
+
+        parsed.finish()
+    }
+
     fn apply(
         &mut self,
         subcommand: Subcommand,
@@ -278,6 +279,7 @@ impl Parsed {
             OwnFlag::Changed => subcommand == Subcommand::Test,
             OwnFlag::Rerun => subcommand != Subcommand::Build,
         };
+
         if !allowed {
             let name = token.split('=').next().unwrap_or(token);
 
@@ -319,6 +321,7 @@ impl Parsed {
             (false, Some(name)) => name,
             (false, None) => "dev".to_owned(),
         };
+
         if !request::is_name(&self.profile) {
             bail!(
                 "invalid profile name {:?}: use letters, digits, - and _",
@@ -374,6 +377,7 @@ impl Parsed {
                 selection.packages.contains(&member.name)
             }
         });
+
         if !selected.any(|member| member.has_library) {
             return Err("no selected package has a library target");
         }
@@ -393,7 +397,7 @@ fn insert_before_separator(args: &mut Vec<String>, items: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{OwnFlags, Parsed, classify, parse, split_flag};
+    use super::{Class, OwnFlags, Parsed, split_flag};
     use crate::request::Subcommand;
     use crate::workspace::Member;
 
@@ -402,14 +406,14 @@ mod tests {
     }
 
     fn parsed(subcommand: Subcommand, list: &[&str]) -> Parsed {
-        parse(subcommand, &args(list)).expect("arguments are accepted")
+        Parsed::parse(subcommand, &args(list)).expect("arguments are accepted")
     }
 
     #[test]
     fn only_short_flags_that_take_a_value_split_off_an_attached_one() {
         for flag in ["-p", "-F", "-E", "-j"] {
             assert_eq!(split_flag(&format!("{flag}x")), (flag, Some("x")));
-            assert!(classify(flag).unwrap().takes_value());
+            assert!(Class::from_flag(flag).unwrap().takes_value());
         }
 
         assert_eq!(split_flag("-rx"), ("-rx", None));
@@ -418,7 +422,7 @@ mod tests {
     }
 
     fn rejection(list: &[&str]) -> String {
-        parse(Subcommand::Test, &args(list))
+        Parsed::parse(Subcommand::Test, &args(list))
             .expect_err("rejected")
             .to_string()
     }
@@ -505,9 +509,10 @@ mod tests {
 
     #[test]
     fn flags_a_subcommand_does_not_have_fail() {
-        let build = parse(Subcommand::Build, &args(&["--rerun"])).expect_err("no rerun for build");
-        let clippy =
-            parse(Subcommand::Clippy, &args(&["--changed"])).expect_err("no changed for clippy");
+        let build =
+            Parsed::parse(Subcommand::Build, &args(&["--rerun"])).expect_err("no rerun for build");
+        let clippy = Parsed::parse(Subcommand::Clippy, &args(&["--changed"]))
+            .expect_err("no changed for clippy");
 
         assert!(build.to_string().contains("build does not take --rerun"));
         assert!(

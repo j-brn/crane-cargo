@@ -10,63 +10,74 @@ use anyhow::{Context, Result};
 use super::normalize::normalize;
 use crate::workspace::Member;
 
-/// Describes the failure when a build script watched a recorded path but did not run after stamp.
-///
-/// `out_dir` is the script's `OUT_DIR`. Its parent holds `output` and `invoked.timestamp` in
-/// cargo's layout before 1.100, and `run/stdout` and `run/invoked.timestamp` from 1.100 on. A
-/// script without `rerun-if` directives watches its package directory except the directories of
-/// `members` nested in it.
-///
-/// # Errors
-///
-/// Fails when the script's output file cannot be read.
-pub(crate) fn rerun_failure(
-    out_dir: &Path,
-    package_dir: &Path,
-    members: &[Member],
-    recorded: &BTreeSet<PathBuf>,
-    stamped_at: SystemTime,
-) -> Result<Option<String>> {
-    let script_dir = out_dir
-        .parent()
-        .with_context(|| format!("{} has no parent directory", out_dir.display()))?;
-    let unit_run_dir = script_dir.join("run");
-    let (run_dir, output_name) = if unit_run_dir.is_dir() {
-        (unit_run_dir, "stdout")
-    } else {
-        (script_dir.to_path_buf(), "output")
-    };
-    let output_file = run_dir.join(output_name);
-    let output = fs::read_to_string(&output_file)
-        .with_context(|| format!("cannot read {}", output_file.display()))?;
-    let watched = watched_paths(&output, package_dir);
-    let nested = |path: &Path| {
-        members.iter().any(|member| {
-            member.dir != package_dir
-                && member.dir.starts_with(package_dir)
-                && path.starts_with(&member.dir)
-        })
-    };
-    let watches = |path: &Path| match &watched {
-        Some(paths) => paths.iter().any(|watch| path.starts_with(watch)),
-        None => path.starts_with(package_dir) && !nested(path),
-    };
+/// A package's build script as cargo executed it.
+pub(crate) struct ExecutedBuildScript<'a> {
+    /// The script's `OUT_DIR`.
+    pub(crate) out_dir: &'a Path,
+    /// The directory of the package the script belongs to.
+    pub(crate) package_dir: &'a Path,
+}
 
-    let Some(hit) = recorded.iter().find(|path| watches(path)) else {
-        return Ok(None);
-    };
+impl ExecutedBuildScript<'_> {
+    /// Describes the failure when the script watched a recorded path but did not run after stamp.
+    ///
+    /// The parent of `out_dir` holds `output` and `invoked.timestamp` in
+    /// cargo's layout before 1.100, and `run/stdout` and `run/invoked.timestamp` from 1.100 on. A
+    /// script without `rerun-if` directives watches its package directory except the directories of
+    /// `members` nested in it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the script's output file cannot be read.
+    pub(crate) fn rerun_failure(
+        &self,
+        members: &[Member],
+        recorded: &BTreeSet<PathBuf>,
+        stamped_at: SystemTime,
+    ) -> Result<Option<String>> {
+        let package_dir = self.package_dir;
+        let script_dir = self
+            .out_dir
+            .parent()
+            .with_context(|| format!("{} has no parent directory", self.out_dir.display()))?;
+        let unit_run_dir = script_dir.join("run");
+        let (run_dir, output_name) = if unit_run_dir.is_dir() {
+            (unit_run_dir, "stdout")
+        } else {
+            (script_dir.to_path_buf(), "output")
+        };
+        let output_file = run_dir.join(output_name);
+        let output = fs::read_to_string(&output_file)
+            .with_context(|| format!("cannot read {}", output_file.display()))?;
+        let watched = watched_paths(&output, package_dir);
+        let nested = |path: &Path| {
+            members.iter().any(|member| {
+                member.dir != package_dir
+                    && member.dir.starts_with(package_dir)
+                    && path.starts_with(&member.dir)
+            })
+        };
+        let watches = |path: &Path| match &watched {
+            Some(paths) => paths.iter().any(|watch| path.starts_with(watch)),
+            None => path.starts_with(package_dir) && !nested(path),
+        };
 
-    let ran_after_stamp = fs::metadata(run_dir.join("invoked.timestamp"))
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|invoked| invoked > stamped_at);
+        let Some(hit) = recorded.iter().find(|path| watches(path)) else {
+            return Ok(None);
+        };
 
-    Ok((!ran_after_stamp).then(|| {
-        format!(
-            "the build script of {} watches {} which changed, but it did not run again",
-            package_dir.display(),
-            hit.display()
-        )
-    }))
+        let ran_after_stamp = fs::metadata(run_dir.join("invoked.timestamp"))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|invoked| invoked > stamped_at);
+
+        Ok((!ran_after_stamp).then(|| {
+            format!(
+                "the build script of {} watches {} which changed, but it did not run again",
+                package_dir.display(),
+                hit.display()
+            )
+        }))
+    }
 }
 
 fn watched_paths(output: &str, package_dir: &Path) -> Option<Vec<PathBuf>> {
@@ -139,13 +150,11 @@ mod tests {
         )];
         let recorded = BTreeSet::from([script.package_dir.join(recorded)]);
 
-        rerun_failure(
-            &script.out_dir,
-            &script.package_dir,
-            &members,
-            &recorded,
-            stamped_at(),
-        )
+        ExecutedBuildScript {
+            out_dir: &script.out_dir,
+            package_dir: &script.package_dir,
+        }
+        .rerun_failure(&members, &recorded, stamped_at())
         .unwrap()
     }
 
@@ -249,13 +258,11 @@ mod tests {
 
         fs::write(script.out_dir.parent().unwrap().join("output"), "").unwrap();
 
-        let result = rerun_failure(
-            &script.out_dir,
-            &script.package_dir,
-            &[],
-            &BTreeSet::new(),
-            stamped_at(),
-        );
+        let result = ExecutedBuildScript {
+            out_dir: &script.out_dir,
+            package_dir: &script.package_dir,
+        }
+        .rerun_failure(&[], &BTreeSet::new(), stamped_at());
 
         assert!(result.is_err());
     }
@@ -264,13 +271,11 @@ mod tests {
     fn a_missing_output_file_is_an_error() {
         let script = script("", None);
         fs::remove_file(script.out_dir.parent().unwrap().join("output")).unwrap();
-        let result = rerun_failure(
-            &script.out_dir,
-            &script.package_dir,
-            &[],
-            &BTreeSet::new(),
-            stamped_at(),
-        );
+        let result = ExecutedBuildScript {
+            out_dir: &script.out_dir,
+            package_dir: &script.package_dir,
+        }
+        .rerun_failure(&[], &BTreeSet::new(), stamped_at());
 
         assert!(result.is_err());
     }

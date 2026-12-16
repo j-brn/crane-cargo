@@ -6,16 +6,91 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use serde::de::{Deserializer, Error as _};
 
 use crate::process;
 use crate::request::{self, Request};
+
+/// A store derivation path: `/nix/store/<hash>-<name>.drv`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Derivation(String);
+
+impl Derivation {
+    fn installable(&self) -> String {
+        format!("{}^*", self.0)
+    }
+
+    /// Whether every output of the derivation is in the store.
+    pub(crate) fn outputs_valid(&self) -> bool {
+        Command::new("nix")
+            .arg("path-info")
+            .arg(self.installable())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+impl TryFrom<String> for Derivation {
+    type Error = anyhow::Error;
+
+    /// Accepts `text` only when it is `/nix/store/<32 lowercase letters or digits>-<name>.drv`.
+    fn try_from(text: String) -> Result<Self> {
+        let valid = text
+            .strip_prefix("/nix/store/")
+            .and_then(|rest| rest.split_at_checked(32))
+            .and_then(|(hash, name)| {
+                let name = name.strip_prefix('-')?.strip_suffix(".drv")?;
+
+                Some(
+                    hash.chars()
+                        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+                        && !name.is_empty()
+                        && !name.contains('/'),
+                )
+            })
+            .unwrap_or(false);
+
+        if !valid {
+            bail!("not a derivation path: {text:?}");
+        }
+
+        Ok(Self(text))
+    }
+}
+
+fn runs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Derivation>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .map(|text| {
+            Derivation::try_from(text.clone()).map_err(|_| {
+                D::Error::custom(format!(
+                    "plan field runs holds a non-derivation path: {text:?}"
+                ))
+            })
+        })
+        .collect()
+}
+
+fn artifacts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Derivation, D::Error> {
+    let text = String::deserialize(deserializer)?;
+
+    Derivation::try_from(text.clone()).map_err(|_| {
+        D::Error::custom(format!(
+            "plan field artifacts is not a derivation path: {text:?}"
+        ))
+    })
+}
 
 /// What `plan` answers for a request.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Plan {
-    pub(crate) runs: Vec<String>,
-    pub(crate) artifacts: String,
+    #[serde(deserialize_with = "runs")]
+    pub(crate) runs: Vec<Derivation>,
+    #[serde(deserialize_with = "artifacts")]
+    pub(crate) artifacts: Derivation,
     pub(crate) notes: Vec<String>,
     pub(crate) profile_dir: String,
     pub(crate) source_entries: Vec<String>,
@@ -35,6 +110,24 @@ pub(crate) enum Mode {
 }
 
 impl Plan {
+    /// Evaluates the plan of `request` for `system`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `nix eval` fails or its answer is not a valid plan.
+    pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Self> {
+        let attribute = format!(".#legacyPackages.{system}.crane-cargo.plan");
+        let output = process::stdout(
+            Command::new("nix")
+                .args(["eval", "--json", &attribute, "--apply"])
+                .arg(apply_expression(request)),
+        )?;
+        let plan: Self = serde_json::from_slice(&output).context("cannot read the plan")?;
+        plan.validate()?;
+
+        Ok(plan)
+    }
+
     // The plan comes from the repository's own flake, so each field is
     // checked before the binary uses it.
     fn validate(&self) -> Result<()> {
@@ -42,18 +135,6 @@ impl Plan {
             bail!(
                 "plan field profileDir is not one plain name: {:?}",
                 self.profile_dir
-            );
-        }
-
-        for drv in &self.runs {
-            if !is_derivation_path(drv) {
-                bail!("plan field runs holds a non-derivation path: {drv:?}");
-            }
-        }
-        if !is_derivation_path(&self.artifacts) {
-            bail!(
-                "plan field artifacts is not a derivation path: {:?}",
-                self.artifacts
             );
         }
 
@@ -68,23 +149,6 @@ impl Plan {
 
         Ok(())
     }
-}
-
-fn is_derivation_path(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("/nix/store/") else {
-        return false;
-    };
-    let Some((hash, name)) = rest.split_at_checked(32) else {
-        return false;
-    };
-    let Some(name) = name.strip_prefix('-').and_then(|n| n.strip_suffix(".drv")) else {
-        return false;
-    };
-
-    hash.chars()
-        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
-        && !name.is_empty()
-        && !name.contains('/')
 }
 
 fn escape_string(text: &str) -> String {
@@ -133,38 +197,9 @@ pub(crate) fn resolved_url() -> Result<String> {
         .context("the flake metadata has no resolvedUrl")
 }
 
-/// Evaluates the plan of `request` for `system`.
-pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Plan> {
-    let attribute = format!(".#legacyPackages.{system}.crane-cargo.plan");
-    let output = process::stdout(
-        Command::new("nix")
-            .args(["eval", "--json", &attribute, "--apply"])
-            .arg(apply_expression(request)),
-    )?;
-    let plan: Plan = serde_json::from_slice(&output).context("cannot read the plan")?;
-    plan.validate()?;
-
-    Ok(plan)
-}
-
-fn installable(derivation: &str) -> String {
-    format!("{derivation}^*")
-}
-
-/// Whether every output of the derivation is in the store.
-pub(crate) fn outputs_valid(derivation: &str) -> bool {
-    Command::new("nix")
-        .arg("path-info")
-        .arg(installable(derivation))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 /// Builds the derivations with live logs and returns their output paths.
 pub(crate) fn build(
-    derivations: &[String],
+    derivations: &[Derivation],
     mode: Mode,
     out_link: &OutLink,
 ) -> Result<Vec<PathBuf>> {
@@ -187,16 +222,18 @@ pub(crate) fn build(
         }
     };
 
-    let paths = process::stdout_live(command.args(derivations.iter().map(|d| installable(d))))?;
+    let paths =
+        process::stdout_live(command.args(derivations.iter().map(Derivation::installable)))?;
 
     Ok(process::text(&paths).lines().map(PathBuf::from).collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{
-        Plan, apply_expression, escape_string, flake_reference, installable, is_derivation_path,
-        request_expression,
+        Derivation, Plan, apply_expression, escape_string, flake_reference, request_expression,
     };
     use crate::request::{Base, Request, Subcommand};
 
@@ -213,10 +250,14 @@ mod tests {
         }
     }
 
+    fn derivation(text: &str) -> Derivation {
+        Derivation::try_from(text.to_owned()).expect("a derivation path")
+    }
+
     fn plan() -> Plan {
         Plan {
-            runs: vec![format!("/nix/store/{}-x.drv", "a".repeat(32))],
-            artifacts: format!("/nix/store/{}-y-1.0.drv", "0".repeat(32)),
+            runs: vec![derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)))],
+            artifacts: derivation(&format!("/nix/store/{}-y-1.0.drv", "0".repeat(32))),
             notes: Vec::new(),
             profile_dir: "debug".into(),
             source_entries: vec!["src".into(), "Cargo.toml".into()],
@@ -271,27 +312,25 @@ mod tests {
 
     #[test]
     fn installable_selects_every_output() {
-        assert_eq!(installable("/nix/store/a.drv"), "/nix/store/a.drv^*");
+        assert_eq!(
+            derivation(&format!("/nix/store/{}-a.drv", "a".repeat(32))).installable(),
+            format!("/nix/store/{}-a.drv^*", "a".repeat(32))
+        );
     }
 
     #[test]
     fn derivation_paths_are_checked_strictly() {
         let hash = "a".repeat(32);
+        let accepts = |text: &str| Derivation::try_from(text.to_owned()).is_ok();
 
-        assert!(is_derivation_path(&format!("/nix/store/{hash}-x.drv")));
-        assert!(!is_derivation_path(&format!("/nix/store/{hash}-x")));
-        assert!(!is_derivation_path(&format!("/nix/store/{hash}-.drv")));
-        assert!(!is_derivation_path(&format!("/nix/store/{hash}-a/b.drv")));
-        assert!(!is_derivation_path(&format!(
-            "/nix/store/{}-x.drv",
-            "A".repeat(32)
-        )));
-        assert!(!is_derivation_path(&format!(
-            "/nix/store/{}-x.drv",
-            "a".repeat(31)
-        )));
-        assert!(!is_derivation_path(&format!("/tmp/{hash}-x.drv")));
-        assert!(!is_derivation_path("é"));
+        assert!(accepts(&format!("/nix/store/{hash}-x.drv")));
+        assert!(!accepts(&format!("/nix/store/{hash}-x")));
+        assert!(!accepts(&format!("/nix/store/{hash}-.drv")));
+        assert!(!accepts(&format!("/nix/store/{hash}-a/b.drv")));
+        assert!(!accepts(&format!("/nix/store/{}-x.drv", "A".repeat(32))));
+        assert!(!accepts(&format!("/nix/store/{}-x.drv", "a".repeat(31))));
+        assert!(!accepts(&format!("/tmp/{hash}-x.drv")));
+        assert!(!accepts("é"));
     }
 
     #[test]
@@ -305,10 +344,6 @@ mod tests {
         dir.profile_dir = "../x".into();
         let mut nested = plan();
         nested.profile_dir = "a/b".into();
-        let mut run = plan();
-        run.runs.push("/tmp/x.drv".into());
-        let mut artifacts = plan();
-        artifacts.artifacts = "x".into();
         let mut absolute = plan();
         absolute.source_entries.push("/etc".into());
         let mut parent = plan();
@@ -319,13 +354,31 @@ mod tests {
         for (field, bad) in [
             ("profileDir", dir),
             ("profileDir", nested),
-            ("runs", run),
-            ("artifacts", artifacts),
             ("sourceEntries", absolute),
             ("sourceEntries", parent),
             ("sourceEntries", empty),
         ] {
             let message = bad.validate().expect_err("invalid").to_string();
+
+            assert!(message.contains(field), "{field}: {message}");
+        }
+
+        let good = format!("/nix/store/{}-x.drv", "a".repeat(32));
+        let from = |runs: &str, artifacts: &str| {
+            serde_json::from_value::<Plan>(json!({
+                "runs": [runs],
+                "artifacts": artifacts,
+                "notes": [],
+                "profileDir": "debug",
+                "sourceEntries": [],
+            }))
+        };
+
+        for (field, bad) in [
+            ("runs", from("/tmp/x.drv", &good)),
+            ("artifacts", from(&good, "x")),
+        ] {
+            let message = bad.expect_err("invalid").to_string();
 
             assert!(message.contains(field), "{field}: {message}");
         }

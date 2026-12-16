@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Artifact, BuildScript, Message, PackageId};
 
+use super::build_script::ExecutedBuildScript;
+use super::dep_info::DepInfo;
 use super::normalize::normalize;
 use super::state::{Stamp, State};
-use super::{build_script, dep_info};
 
 const NO_MESSAGES: &str = "no cargo messages were captured; pass --cargo-message-format json-render-diagnostics to nextest or --message-format json-render-diagnostics to cargo";
 const CARGO_REASONS: [&str; 2] = ["compiler-artifact", "build-script-executed"];
@@ -18,6 +19,12 @@ const CARGO_REASONS: [&str; 2] = ["compiler-artifact", "build-script-executed"];
 struct CargoMessages {
     artifacts: Vec<Artifact>,
     scripts: Vec<BuildScript>,
+}
+
+struct Verifier<'a> {
+    state: &'a State,
+    stamp: &'a Stamp,
+    recorded: BTreeSet<PathBuf>,
 }
 
 /// Checks cargo's messages against the recorded paths and creates the empty `output` file when they agree.
@@ -29,38 +36,32 @@ struct CargoMessages {
 /// unit or build script could not have seen a recorded change.
 pub(crate) fn verify(state: &Path, messages: &Path, output: &Path) -> Result<()> {
     let state = State::read(state)?;
-    let stamp = state.stamp_info()?;
-    let cargo = read_messages(messages)?;
-    let recorded = state.recorded();
+    let verifier = Verifier::new(&state)?;
+    let cargo = CargoMessages::read(messages)?;
     let local_units: Vec<&Artifact> = cargo
         .artifacts
         .iter()
-        .filter(|artifact| is_local(artifact, &state, stamp))
+        .filter(|artifact| verifier.is_local(artifact))
         .collect();
 
     if local_units.is_empty() {
         bail!(
             "{NO_MESSAGES}: {} names no unit of the workspace in {}",
             messages.display(),
-            stamp.workspace_root.display()
+            verifier.stamp.workspace_root.display()
         );
     }
 
     let mut failures = Vec::new();
 
     for artifact in local_units.iter().filter(|artifact| artifact.fresh) {
-        match check_unit(artifact, &recorded, stamp) {
+        match verifier.check_unit(artifact) {
             Ok(found) => failures.extend(found),
             Err(error) => failures.push(format!("{}: {error:#}", label(artifact))),
         }
     }
 
-    failures.extend(check_build_scripts(
-        &cargo.scripts,
-        &local_units,
-        &recorded,
-        stamp,
-    ));
+    failures.extend(verifier.check_build_scripts(&cargo.scripts, &local_units));
 
     if !failures.is_empty() {
         for failure in &failures {
@@ -83,48 +84,39 @@ pub(crate) fn verify(state: &Path, messages: &Path, output: &Path) -> Result<()>
     Ok(())
 }
 
-fn is_local(artifact: &Artifact, state: &State, stamp: &Stamp) -> bool {
-    let manifest = artifact.manifest_path.as_std_path();
-
-    stamp
-        .members
-        .iter()
-        .any(|member| member.id == artifact.package_id)
-        || manifest.starts_with(&stamp.workspace_root)
-        || manifest.starts_with(&state.top)
-}
-
 fn label(artifact: &Artifact) -> String {
     format!("{} ({})", artifact.target.name, artifact.package_id.repr)
 }
 
-fn read_messages(path: &Path) -> Result<CargoMessages> {
-    let file = File::open(path)
-        .with_context(|| format!("{NO_MESSAGES}: cannot open {}", path.display()))?;
-    let mut cargo = CargoMessages {
-        artifacts: Vec::new(),
-        scripts: Vec::new(),
-    };
+impl CargoMessages {
+    fn read(path: &Path) -> Result<Self> {
+        let file = File::open(path)
+            .with_context(|| format!("{NO_MESSAGES}: cannot open {}", path.display()))?;
+        let mut cargo = Self {
+            artifacts: Vec::new(),
+            scripts: Vec::new(),
+        };
 
-    for message in Message::parse_stream(BufReader::new(file)) {
-        match message.with_context(|| format!("cannot read {}", path.display()))? {
-            Message::CompilerArtifact(artifact) => cargo.artifacts.push(artifact),
-            Message::BuildScriptExecuted(script) => cargo.scripts.push(script),
-            Message::TextLine(line) if is_cargo_message(&line) => {
-                bail!("cannot read the cargo message {line} in {}", path.display())
+        for message in Message::parse_stream(BufReader::new(file)) {
+            match message.with_context(|| format!("cannot read {}", path.display()))? {
+                Message::CompilerArtifact(artifact) => cargo.artifacts.push(artifact),
+                Message::BuildScriptExecuted(script) => cargo.scripts.push(script),
+                Message::TextLine(line) if is_cargo_message(&line) => {
+                    bail!("cannot read the cargo message {line} in {}", path.display())
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
 
-    if cargo.artifacts.is_empty() {
-        bail!(
-            "{NO_MESSAGES}: {} has no compiler artifacts",
-            path.display()
-        );
-    }
+        if cargo.artifacts.is_empty() {
+            bail!(
+                "{NO_MESSAGES}: {} has no compiler artifacts",
+                path.display()
+            );
+        }
 
-    Ok(cargo)
+        Ok(cargo)
+    }
 }
 
 fn is_cargo_message(line: &str) -> bool {
@@ -136,99 +128,112 @@ fn is_cargo_message(line: &str) -> bool {
     })
 }
 
-fn check_unit(
-    artifact: &Artifact,
-    recorded: &BTreeSet<PathBuf>,
-    stamp: &Stamp,
-) -> Result<Vec<String>> {
-    let label = label(artifact);
-    let filenames: Vec<PathBuf> = artifact
-        .filenames
-        .iter()
-        .map(|file| file.as_std_path().to_path_buf())
-        .collect();
-    let Some(dep_file) = dep_info::locate(&filenames)? else {
-        return Ok(vec![format!(
-            "{label}: reported fresh but no dep-info file was found, so its inputs are unknown"
-        )]);
-    };
-    let deps = dep_info::read(&dep_file, &stamp.workspace_root)?;
-    let mut failures: Vec<String> = deps
-        .intersection(recorded)
-        .map(|path| {
-            format!(
-                "{label}: reported fresh although its input {} changed",
-                path.display()
-            )
+impl<'a> Verifier<'a> {
+    fn new(state: &'a State) -> Result<Self> {
+        Ok(Self {
+            state,
+            stamp: state.stamp_info()?,
+            recorded: state.recorded(),
         })
-        .collect();
-
-    if stamp.stamped.covers(&artifact.package_id) {
-        failures.push(format!(
-            "{label}: reported fresh although its package was stamped"
-        ));
     }
 
-    let source = normalize(
-        &stamp.workspace_root,
-        artifact.target.src_path.as_std_path(),
-    );
+    fn is_local(&self, artifact: &Artifact) -> bool {
+        let manifest = artifact.manifest_path.as_std_path();
 
-    if !deps.contains(&source) {
-        failures.push(format!(
-            "the dep-info of {label} does not name its own source; the guard cannot read its paths"
-        ));
+        self.stamp
+            .members
+            .iter()
+            .any(|member| member.id == artifact.package_id)
+            || manifest.starts_with(&self.stamp.workspace_root)
+            || manifest.starts_with(&self.state.top)
     }
 
-    Ok(failures)
-}
-
-fn check_build_scripts(
-    scripts: &[BuildScript],
-    local_units: &[&Artifact],
-    recorded: &BTreeSet<PathBuf>,
-    stamp: &Stamp,
-) -> Vec<String> {
-    let package_dirs: BTreeMap<&PackageId, &Path> = local_units
-        .iter()
-        .filter_map(|artifact| {
-            let dir = artifact.manifest_path.as_std_path().parent()?;
-
-            Some((&artifact.package_id, dir))
-        })
-        .collect();
-    let mut failures = Vec::new();
-
-    for script in scripts {
-        let local = package_dirs.get(&script.package_id).copied().or_else(|| {
-            stamp
-                .members
-                .iter()
-                .find(|member| member.id == script.package_id)
-                .map(|member| member.dir.as_path())
-        });
-        let Some(dir) = local else {
-            continue;
+    fn check_unit(&self, artifact: &Artifact) -> Result<Vec<String>> {
+        let label = label(artifact);
+        let filenames: Vec<PathBuf> = artifact
+            .filenames
+            .iter()
+            .map(|file| file.as_std_path().to_path_buf())
+            .collect();
+        let Some(deps) = DepInfo::find(&filenames, &self.stamp.workspace_root)? else {
+            return Ok(vec![format!(
+                "{label}: reported fresh but no dep-info file was found, so its inputs are unknown"
+            )]);
         };
-        let result = build_script::rerun_failure(
-            script.out_dir.as_std_path(),
-            dir,
-            &stamp.members,
-            recorded,
-            stamp.time,
+        let mut failures: Vec<String> = deps
+            .named_among(&self.recorded)
+            .map(|path| {
+                format!(
+                    "{label}: reported fresh although its input {} changed",
+                    path.display()
+                )
+            })
+            .collect();
+
+        if self.stamp.stamped.covers(&artifact.package_id) {
+            failures.push(format!(
+                "{label}: reported fresh although its package was stamped"
+            ));
+        }
+
+        let source = normalize(
+            &self.stamp.workspace_root,
+            artifact.target.src_path.as_std_path(),
         );
 
-        match result {
-            Ok(None) => {}
-            Ok(Some(failure)) => failures.push(failure),
-            Err(error) => failures.push(format!(
-                "the build script of {}: {error:#}",
-                script.package_id.repr
-            )),
+        if !deps.contains(&source) {
+            failures.push(format!(
+                "the dep-info of {label} does not name its own source; the guard cannot read its paths"
+            ));
         }
+
+        Ok(failures)
     }
 
-    failures
+    fn check_build_scripts(
+        &self,
+        scripts: &[BuildScript],
+        local_units: &[&Artifact],
+    ) -> Vec<String> {
+        let package_dirs: BTreeMap<&PackageId, &Path> = local_units
+            .iter()
+            .filter_map(|artifact| {
+                let dir = artifact.manifest_path.as_std_path().parent()?;
+
+                Some((&artifact.package_id, dir))
+            })
+            .collect();
+        let mut failures = Vec::new();
+
+        for script in scripts {
+            let local = package_dirs.get(&script.package_id).copied().or_else(|| {
+                self.stamp
+                    .members
+                    .iter()
+                    .find(|member| member.id == script.package_id)
+                    .map(|member| member.dir.as_path())
+            });
+            let Some(dir) = local else {
+                continue;
+            };
+            let result = ExecutedBuildScript {
+                out_dir: script.out_dir.as_std_path(),
+                package_dir: dir,
+            }
+            .rerun_failure(&self.stamp.members, &self.recorded, self.stamp.time);
+
+            match result {
+                Ok(None) => {}
+                Ok(Some(failure)) => failures.push(failure),
+                Err(error) => failures.push(format!(
+                    "the build script of {}: {error:#}",
+                    script.package_id.repr
+                )),
+            }
+        }
+
+        failures
+    }
 }
 
 #[cfg(test)]

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::binaries;
-use crate::cargo_args::{self, Parsed};
-use crate::filter::{self, Changed};
-use crate::nix::{self, Mode, OutLink, Plan};
+use crate::cargo_args::Parsed;
+use crate::filter::Changed;
+use crate::nix::{self, Derivation, Mode, OutLink, Plan};
 use crate::request::{Base, Request, Subcommand};
 use crate::working_tree::{self, WorkingTree};
 use crate::workspace::Workspace;
@@ -31,7 +31,7 @@ struct Call {
 pub(crate) fn run(subcommand: Subcommand, args: &[String]) -> Result<()> {
     let tree = WorkingTree::open()?;
     let workspace = Workspace::load(Path::new("."))?;
-    let mut parsed = cargo_args::parse(subcommand, args)?;
+    let mut parsed = Parsed::parse(subcommand, args)?;
     if let Some(member) = workspace.member_at(&env::current_dir()?) {
         parsed.default_package(&member.name);
     }
@@ -125,7 +125,7 @@ impl Call {
             base: self.base.clone(),
         };
 
-        let mut plan = match nix::evaluate(&self.system, &request) {
+        let mut plan = match Plan::evaluate(&self.system, &request) {
             Err(error) if request.base.is_some() => {
                 let reason = error.to_string();
                 let last = reason.lines().rfind(|line| !line.trim().is_empty());
@@ -135,7 +135,7 @@ impl Call {
                 ));
                 request.base = None;
 
-                nix::evaluate(&self.system, &request)?
+                Plan::evaluate(&self.system, &request)?
             }
             result => result?,
         };
@@ -156,7 +156,9 @@ impl Call {
         }
 
         let members = self.workspace.nested_members();
-        if let Changed::Filterset(filterset) = filter::changed(&members, self.tree.root(), &files) {
+        if let Changed::Filterset(filterset) =
+            Changed::from_files(&members, self.tree.root(), &files)
+        {
             parsed.add_filterset(&filterset);
         }
 
@@ -186,11 +188,11 @@ impl Call {
     }
 
     fn run_cached(&self, plan: &Plan) -> Result<()> {
-        let (valid, missing): (Vec<String>, Vec<String>) = plan
+        let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
             .runs
             .iter()
             .cloned()
-            .partition(|run| nix::outputs_valid(run));
+            .partition(|run| run.outputs_valid());
         let rerun = self.parsed.own.rerun;
 
         if missing.is_empty() && !rerun {

@@ -18,7 +18,7 @@ use super::state::State;
 /// Fails when a tree cannot be walked or read, holds a link loop or a directory link that leads
 /// outside it, or when the state file cannot be written.
 pub(crate) fn record(source: &Path, base_source: &Path, state_dir: &Path) -> Result<()> {
-    let state = compare(source, base_source)?;
+    let state = State::from_trees(source, base_source)?;
 
     eprintln!(
         "crane-cargo guard: recorded {} changed, {} new, {} deleted paths, {} symlink changes",
@@ -31,35 +31,37 @@ pub(crate) fn record(source: &Path, base_source: &Path, state_dir: &Path) -> Res
     state.write(state_dir)
 }
 
-fn compare(top: &Path, base: &Path) -> Result<State> {
-    let run_paths = relative_paths(top)?;
-    let base_paths = relative_paths(base)?;
-    let mut state = State {
-        top: top.to_path_buf(),
-        ..State::default()
-    };
+impl State {
+    fn from_trees(source: &Path, base_source: &Path) -> Result<Self> {
+        let run_paths = relative_paths(source)?;
+        let base_paths = relative_paths(base_source)?;
+        let mut state = Self {
+            top: source.to_path_buf(),
+            ..Self::default()
+        };
 
-    for rel in run_paths.union(&base_paths) {
-        let (run, old) = (top.join(rel), base.join(rel));
+        for rel in run_paths.union(&base_paths) {
+            let (run, old) = (source.join(rel), base_source.join(rel));
 
-        match (run_paths.contains(rel), base_paths.contains(rel)) {
-            (true, false) => {
-                if is_symlink(&run)? {
-                    state.symlinks.insert(run.clone());
+            match (run_paths.contains(rel), base_paths.contains(rel)) {
+                (true, false) => {
+                    if is_symlink(&run)? {
+                        state.symlinks.insert(run.clone());
+                    }
+                    state.new.insert(run);
                 }
-                state.new.insert(run);
-            }
-            (false, true) => {
-                if is_symlink(&old)? {
-                    state.symlinks.insert(run.clone());
+                (false, true) => {
+                    if is_symlink(&old)? {
+                        state.symlinks.insert(run.clone());
+                    }
+                    state.deleted.insert(run);
                 }
-                state.deleted.insert(run);
+                _ => compare_pair(&run, &old, &mut state)?,
             }
-            _ => compare_pair(&run, &old, &mut state)?,
         }
-    }
 
-    Ok(state)
+        Ok(state)
+    }
 }
 
 fn relative_paths(root: &Path) -> Result<BTreeSet<PathBuf>> {
@@ -199,7 +201,7 @@ mod tests {
         let (_dir, run, base) = trees();
         write(&run, "a/x.rs", "same");
         write(&base, "a/x.rs", "same");
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert!(state.recorded().is_empty() && state.symlinks.is_empty());
     }
@@ -211,7 +213,7 @@ mod tests {
         write(&base, "x.rs", "old text");
         write(&base, "gone.rs", "bye");
         write(&run, "fresh/inner.rs", "hi");
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert_eq!(state.changed, BTreeSet::from([run.join("x.rs")]));
         assert_eq!(state.deleted, BTreeSet::from([run.join("gone.rs")]));
@@ -230,7 +232,7 @@ mod tests {
         }
         symlink("a.txt", run.join("link")).unwrap();
         symlink("b.txt", base.join("link")).unwrap();
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert_eq!(state.symlinks, BTreeSet::from([run.join("link")]));
         assert!(state.changed.contains(&run.join("link")));
@@ -243,7 +245,7 @@ mod tests {
         write(&base, "real.txt", "old");
         symlink("real.txt", run.join("link")).unwrap();
         symlink("real.txt", base.join("link")).unwrap();
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert!(state.symlinks.is_empty());
         assert_eq!(
@@ -257,7 +259,7 @@ mod tests {
         let (_dir, run, base) = trees();
         symlink("nowhere", run.join("added")).unwrap();
         symlink("nowhere", base.join("removed")).unwrap();
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert_eq!(
             state.symlinks,
@@ -270,7 +272,7 @@ mod tests {
         let (_dir, run, base) = trees();
         symlink("nowhere", run.join("link")).unwrap();
         symlink("nowhere", base.join("link")).unwrap();
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert!(state.recorded().is_empty() && state.symlinks.is_empty());
     }
@@ -280,7 +282,7 @@ mod tests {
         let (_dir, run, base) = trees();
         write(&base, "x", "file");
         write(&run, "x/inner", "dir");
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert!(state.changed.contains(&run.join("x")));
     }
@@ -302,7 +304,7 @@ mod tests {
         write(&base, "real/x.rs", "old");
         symlink("real", run.join("linked")).unwrap();
         symlink("real", base.join("linked")).unwrap();
-        let state = compare(&run, &base).unwrap();
+        let state = State::from_trees(&run, &base).unwrap();
 
         assert!(state.symlinks.is_empty());
         assert_eq!(
@@ -317,7 +319,7 @@ mod tests {
         write(&run, "a/x.rs", "x");
         symlink("..", run.join("a/up")).unwrap();
 
-        assert!(compare(&run, &base).is_err());
+        assert!(State::from_trees(&run, &base).is_err());
     }
 
     #[test]
@@ -325,7 +327,7 @@ mod tests {
         let (dir, run, base) = trees();
         write(dir.path(), "outside/x.rs", "x");
         symlink(dir.path().join("outside"), run.join("out")).unwrap();
-        let error = format!("{:#}", compare(&run, &base).unwrap_err());
+        let error = format!("{:#}", State::from_trees(&run, &base).unwrap_err());
 
         assert!(error.contains("leads outside the source tree"), "{error}");
     }

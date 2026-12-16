@@ -139,7 +139,7 @@ mod tests {
     use clap::{CommandFactory, Parser};
 
     use super::{Cli, Invocation};
-    use crate::cargo_args;
+    use crate::cargo_args::Parsed;
     use crate::request::Subcommand;
 
     #[test]
@@ -197,7 +197,7 @@ mod tests {
 
             for flag in ["--base=x", "--changed", "--rerun", "--add-untracked"] {
                 let name = flag.split('=').next().expect("a name");
-                let accepted = cargo_args::parse(subcommand, &[flag.to_owned()]).is_ok();
+                let accepted = Parsed::parse(subcommand, &[flag.to_owned()]).is_ok();
 
                 assert_eq!(
                     help.contains(name),
