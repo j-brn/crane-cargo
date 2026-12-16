@@ -12,13 +12,14 @@ use crate::workspace::Member;
 
 /// Describes the failure when a build script watched a recorded path but did not run after stamp.
 ///
-/// `out_dir` is the script's `OUT_DIR`; its parent holds `output` and `invoked.timestamp`. A
+/// `out_dir` is the script's `OUT_DIR`. Its parent holds `output` and `invoked.timestamp` in
+/// cargo's layout before 1.100, and `run/stdout` and `run/invoked.timestamp` from 1.100 on. A
 /// script without `rerun-if` directives watches its package directory except the directories of
 /// `members` nested in it.
 ///
 /// # Errors
 ///
-/// Fails when the script's `output` file cannot be read.
+/// Fails when the script's output file cannot be read.
 pub(crate) fn rerun_failure(
     out_dir: &Path,
     package_dir: &Path,
@@ -29,7 +30,13 @@ pub(crate) fn rerun_failure(
     let script_dir = out_dir
         .parent()
         .with_context(|| format!("{} has no parent directory", out_dir.display()))?;
-    let output_file = script_dir.join("output");
+    let unit_run_dir = script_dir.join("run");
+    let (run_dir, output_name) = if unit_run_dir.is_dir() {
+        (unit_run_dir, "stdout")
+    } else {
+        (script_dir.to_path_buf(), "output")
+    };
+    let output_file = run_dir.join(output_name);
     let output = fs::read_to_string(&output_file)
         .with_context(|| format!("cannot read {}", output_file.display()))?;
     let watched = watched_paths(&output, package_dir);
@@ -49,7 +56,7 @@ pub(crate) fn rerun_failure(
         return Ok(None);
     };
 
-    let ran_after_stamp = fs::metadata(script_dir.join("invoked.timestamp"))
+    let ran_after_stamp = fs::metadata(run_dir.join("invoked.timestamp"))
         .and_then(|meta| meta.modified())
         .is_ok_and(|invoked| invoked > stamped_at);
 
@@ -205,6 +212,64 @@ mod tests {
         let script = script("cargo:rerun-if-env-changed=FOO\n", Some(1));
 
         assert!(failure(&script, "src/lib.rs").is_none());
+    }
+
+    fn unit_script(stdout: Option<&str>, invoked_secs: Option<u64>) -> Script {
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("target/debug/build/pkg/0123456789abcdef");
+        let out_dir = unit_dir.join("out");
+        let run_dir = unit_dir.join("run");
+
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::create_dir_all(&run_dir).unwrap();
+
+        if let Some(stdout) = stdout {
+            fs::write(run_dir.join("stdout"), stdout).unwrap();
+        }
+
+        if let Some(secs) = invoked_secs {
+            let stamp = File::create(run_dir.join("invoked.timestamp")).unwrap();
+            stamp
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        }
+
+        Script {
+            package_dir: dir.path().join("pkg"),
+            out_dir,
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn in_the_unit_layout_the_run_directory_holds_output_and_timestamp() {
+        let stale = unit_script(Some("cargo::rerun-if-changed=data\n"), Some(1));
+        let rerun = unit_script(
+            Some("cargo::rerun-if-changed=data\n"),
+            Some(STAMPED_AT_SECS + 5),
+        );
+        let unwatched = unit_script(Some("cargo::rerun-if-changed=data\n"), None);
+
+        assert!(failure(&stale, "data/old.txt").is_some());
+        assert!(failure(&rerun, "data/old.txt").is_none());
+        assert!(failure(&unwatched, "src/lib.rs").is_none());
+    }
+
+    #[test]
+    fn in_the_unit_layout_a_missing_stdout_file_is_an_error() {
+        let script = unit_script(None, Some(STAMPED_AT_SECS + 5));
+
+        fs::write(script.out_dir.parent().unwrap().join("output"), "").unwrap();
+
+        let result = rerun_failure(
+            &script.out_dir,
+            &script.package_dir,
+            &[],
+            &BTreeSet::new(),
+            stamped_at(),
+        );
+
+        assert!(result.is_err());
     }
 
     #[test]

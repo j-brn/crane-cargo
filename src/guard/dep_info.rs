@@ -1,6 +1,7 @@
 //! Reading rustc's make-style dep-info files and finding the one that belongs to a unit.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -96,16 +97,14 @@ pub(crate) fn locate(filenames: &[PathBuf]) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-// Outside `deps`, only a hashed name is the unit's own; an unhashed one there is an uplifted copy.
-// Inside `deps`, a cdylib or dylib keeps its unhashed name.
+// Outside a unit directory, only a hashed name is the unit's own; an unhashed one there is an
+// uplifted copy. Inside one, a cdylib, dylib, executable or build script may keep its unhashed name.
 fn beside(file: &Path) -> Option<PathBuf> {
     let stem = file.file_stem()?.to_str()?;
     let dir = file.parent()?;
-    let hashed = stem.rsplit_once('-').is_some_and(|(_, hash)| {
-        hash.len() == HASH_LEN && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    });
+    let hashed = stem.rsplit_once('-').is_some_and(|(_, hash)| is_hash(hash));
 
-    if !hashed && dir.file_name()? != "deps" {
+    if !hashed && !is_unit_dir(dir) {
         return None;
     }
 
@@ -118,6 +117,62 @@ fn beside(file: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.exists())
 }
 
+fn is_hash(text: &str) -> bool {
+    text.len() == HASH_LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+// Cargo before 1.100 puts units in `<profile>/deps`; from 1.100 on, each unit has its own
+// `<profile>/build/<package>/<hash>/out`.
+fn is_unit_dir(dir: &Path) -> bool {
+    fn name(path: Option<&Path>) -> Option<&str> {
+        path?.file_name()?.to_str()
+    }
+
+    let parent = dir.parent();
+    let great_grandparent = parent.and_then(Path::parent).and_then(Path::parent);
+
+    match name(Some(dir)) {
+        Some("deps") => true,
+        Some("out") => {
+            name(parent).is_some_and(is_hash) && name(great_grandparent) == Some("build")
+        }
+        _ => false,
+    }
+}
+
+fn unit_out_dirs(profile_dir: &Path) -> Result<Vec<PathBuf>> {
+    let build = profile_dir.join("build");
+    let mut dirs = Vec::new();
+
+    if !build.is_dir() {
+        return Ok(dirs);
+    }
+
+    for package in
+        fs::read_dir(&build).with_context(|| format!("cannot read {}", build.display()))?
+    {
+        let package = package?.path();
+
+        if !package.is_dir() {
+            continue;
+        }
+
+        for unit in
+            fs::read_dir(&package).with_context(|| format!("cannot read {}", package.display()))?
+        {
+            let unit = unit?.path();
+            let out = unit.join("out");
+
+            // A build script's run unit may write any file into its out directory.
+            if is_unit_dir(&out) && out.is_dir() && !unit.join("run").exists() {
+                dirs.push(out);
+            }
+        }
+    }
+
+    Ok(dirs)
+}
+
 fn hardlink_twins(file: &Path) -> Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
 
@@ -127,10 +182,17 @@ fn hardlink_twins(file: &Path) -> Result<Vec<PathBuf>> {
     let Some(parent) = file.parent() else {
         return Ok(Vec::new());
     };
+    let profile_dir = match parent.file_name().and_then(OsStr::to_str) {
+        Some("examples") => parent.parent().unwrap_or(parent),
+        _ => parent,
+    };
     let identity = (meta.dev(), meta.ino());
     let mut twins = Vec::new();
+    let mut dirs = vec![parent.to_path_buf(), parent.join("deps")];
 
-    for dir in [parent.to_path_buf(), parent.join("deps")] {
+    dirs.extend(unit_out_dirs(profile_dir)?);
+
+    for dir in dirs {
         if !dir.is_dir() {
             continue;
         }
@@ -265,5 +327,124 @@ mod tests {
         fs::write(dir.path().join("target/debug/libdy.d"), "").unwrap();
 
         assert_eq!(locate(&[uplifted]).unwrap(), Some(dep));
+    }
+
+    fn unit_out(root: &Path, package: &str, hash: &str) -> PathBuf {
+        let out = root.join(format!("target/debug/build/{package}/{hash}/out"));
+
+        fs::create_dir_all(&out).unwrap();
+
+        out
+    }
+
+    #[test]
+    fn in_a_unit_directory_an_unhashed_build_script_or_cdylib_has_its_own_dep_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let script_out = unit_out(dir.path(), "bs", HASHED);
+        let script = script_out.join("build_script_build");
+        let script_dep = script_out.join("build_script_build.d");
+        let cdylib_out = unit_out(dir.path(), "dy", "fedcba9876543210");
+        let cdylib = cdylib_out.join("libdy.so");
+        let cdylib_dep = cdylib_out.join("dy.d");
+
+        fs::write(&script_dep, "").unwrap();
+        fs::write(&cdylib_dep, "").unwrap();
+
+        assert_eq!(beside(&script), Some(script_dep));
+        assert_eq!(beside(&cdylib), Some(cdylib_dep));
+    }
+
+    #[test]
+    fn in_a_unit_directory_a_hashed_test_or_proc_macro_has_its_own_dep_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = unit_out(dir.path(), "macros", HASHED);
+        let dep = out.join(format!("macros-{HASHED}.d"));
+
+        fs::write(&dep, "").unwrap();
+
+        assert_eq!(
+            beside(&out.join(format!("libmacros-{HASHED}.so"))),
+            Some(dep.clone())
+        );
+        assert_eq!(beside(&out.join(format!("macros-{HASHED}"))), Some(dep));
+    }
+
+    #[test]
+    fn an_out_directory_outside_the_unit_layout_takes_no_unhashed_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let script_out = dir
+            .path()
+            .join(format!("target/debug/build/bs-{HASHED}/out"));
+        let unhashed_parent = dir.path().join("target/debug/build/bs/current/out");
+        let outside_build = dir
+            .path()
+            .join(format!("target/debug/other/bs/{HASHED}/out"));
+
+        for out in [&script_out, &unhashed_parent, &outside_build] {
+            fs::create_dir_all(out).unwrap();
+            fs::write(out.join("tool.d"), "").unwrap();
+
+            assert_eq!(beside(&out.join("tool")), None, "{}", out.display());
+        }
+    }
+
+    #[test]
+    fn locate_follows_an_uplifted_binary_into_its_unit_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = unit_out(dir.path(), "app", "fedcba9876543210");
+
+        fs::write(stale.join("app"), "old").unwrap();
+        fs::write(stale.join("app.d"), "").unwrap();
+
+        let out = unit_out(dir.path(), "app", HASHED);
+        let built = out.join("app");
+        let dep = out.join("app.d");
+        let uplifted = dir.path().join("target/debug/app");
+
+        fs::write(&built, "bin").unwrap();
+        fs::write(&dep, "").unwrap();
+        fs::hard_link(&built, &uplifted).unwrap();
+        fs::write(dir.path().join("target/debug/app.d"), "").unwrap();
+
+        assert_eq!(locate(&[uplifted]).unwrap(), Some(dep));
+    }
+
+    #[test]
+    fn locate_follows_an_uplifted_example_or_proc_macro_into_its_unit_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let example_out = unit_out(dir.path(), "leaf", HASHED);
+        let example = example_out.join("ex");
+        let example_dep = example_out.join("ex.d");
+        let examples = dir.path().join("target/debug/examples");
+        let macro_out = unit_out(dir.path(), "macros", "fedcba9876543210");
+        let proc_macro = macro_out.join("libmacros-fedcba9876543210.so");
+        let macro_dep = macro_out.join("macros-fedcba9876543210.d");
+        let uplifted_macro = dir.path().join("target/debug/libmacros.so");
+
+        fs::write(&example, "bin").unwrap();
+        fs::write(&example_dep, "").unwrap();
+        fs::create_dir_all(&examples).unwrap();
+        fs::hard_link(&example, examples.join("ex")).unwrap();
+        fs::write(&proc_macro, "so").unwrap();
+        fs::write(&macro_dep, "").unwrap();
+        fs::hard_link(&proc_macro, &uplifted_macro).unwrap();
+
+        assert_eq!(locate(&[examples.join("ex")]).unwrap(), Some(example_dep));
+        assert_eq!(locate(&[uplifted_macro]).unwrap(), Some(macro_dep));
+    }
+
+    #[test]
+    fn locate_ignores_files_in_the_out_directory_of_a_build_script_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let hashed = dir.path().join(format!("target/debug/app-{HASHED}"));
+        let run_out = unit_out(dir.path(), "bs", "fedcba9876543210");
+        let planted = run_out.join("app");
+
+        fs::create_dir_all(run_out.parent().unwrap().join("run")).unwrap();
+        fs::write(&hashed, "bin").unwrap();
+        fs::hard_link(&hashed, &planted).unwrap();
+        fs::write(run_out.join("app.d"), "").unwrap();
+
+        assert_eq!(locate(&[hashed]).unwrap(), None);
     }
 }

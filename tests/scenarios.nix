@@ -173,7 +173,7 @@ let
   buildScriptEdit =
     setLine "crates/generated/build.rs" "entries.sort();"
       ''entries.push("extra".to_owned()); entries.sort();'';
-  dataDeletion = "rm crates/generated/data/beta.txt";
+  dataDeletion = import ./fixture/data-deletion.nix;
   wordsEdit = "printf 'plum\\n' >> crates/app/words.txt";
   greetingEdit = "printf 'changed greeting\\n' > ../shared/greeting.txt";
   retarget = ''
@@ -203,8 +203,8 @@ let
       pattern = failedTest "lists_data_files";
     };
     rerun-dir-deletion = {
-      pass = dataDeletion + "\n" + setLine generatedLib dataList ''["alpha.txt"]'';
-      fail = dataDeletion;
+      pass = dataDeletion.consistent;
+      fail = dataDeletion.deletion;
       pattern = failedTest "lists_data_files";
     };
     proc-macro-input = {

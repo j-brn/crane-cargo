@@ -36,6 +36,7 @@ pub(crate) struct Parsed {
     named_profile: Option<String>,
     narrowed: bool,
     has_filterset: bool,
+    has_no_tests: bool,
 }
 
 enum OwnFlag {
@@ -165,6 +166,7 @@ pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Parsed> {
         named_profile: None,
         narrowed: false,
         has_filterset: false,
+        has_no_tests: false,
     };
     let mut tokens = args.iter();
 
@@ -186,6 +188,7 @@ pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Parsed> {
         let mut raw = vec![token.clone()];
         let value = take_value(&class, name, attached, &mut tokens, &mut raw)?;
 
+        parsed.has_no_tests |= name == "--no-tests";
         parsed.apply(subcommand, token, class, value, raw)?;
     }
 
@@ -336,12 +339,17 @@ impl Parsed {
         insert_before_separator(&mut self.cargo_args, &flags);
     }
 
-    /// Adds a nextest filterset to the cargo arguments.
+    /// Adds the nextest filterset of `--changed` to the cargo arguments. Unless
+    /// the call sets `--no-tests`, it also adds `--no-tests=pass`, because the
+    /// changed packages may have no tests, which native cargo accepts.
     pub(crate) fn add_filterset(&mut self, filterset: &str) {
-        insert_before_separator(
-            &mut self.cargo_args,
-            &["-E".to_owned(), filterset.to_owned()],
-        );
+        let mut added = vec!["-E".to_owned(), filterset.to_owned()];
+
+        if !self.has_no_tests {
+            added.push("--no-tests=pass".to_owned());
+        }
+
+        insert_before_separator(&mut self.cargo_args, &added);
         self.narrowed = true;
     }
 
@@ -706,7 +714,7 @@ mod tests {
         result.add_filterset("rdeps(=a)");
 
         assert!(result.doctest_args(&members).is_err());
-        assert_eq!(result.cargo_args, ["-E", "rdeps(=a)"]);
+        assert_eq!(result.cargo_args, ["-E", "rdeps(=a)", "--no-tests=pass"]);
     }
 
     #[test]
@@ -717,8 +725,24 @@ mod tests {
 
         assert_eq!(
             result.cargo_args,
-            ["-p", "a", "-E", "f", "--", "--nocapture"]
+            ["-p", "a", "-E", "f", "--no-tests=pass", "--", "--nocapture"]
         );
+    }
+
+    #[test]
+    fn a_changed_filterset_keeps_the_callers_no_tests() {
+        for list in [
+            &["--changed", "--no-tests", "fail"][..],
+            &["--changed", "--no-tests=warn"],
+        ] {
+            let mut result = parsed(Subcommand::Test, list);
+            let mut expected: Vec<&str> = list[1..].to_vec();
+
+            result.add_filterset("f");
+            expected.extend(["-E", "f"]);
+
+            assert_eq!(result.cargo_args, expected, "{list:?}");
+        }
     }
 
     #[test]

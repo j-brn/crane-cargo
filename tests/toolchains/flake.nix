@@ -55,32 +55,41 @@
             );
           workspace = workspaceWith { };
 
-          edited = import ../fixture/edit-tree.nix pkgs ''
-            printf '%s\n' '#[cfg(test)] mod added { #[test] fn added() {} }' \
-              >> crates/leaf/src/lib.rs
-          '';
-          onBase =
-            (workspaceWith {
-              src = edited args.src;
-              testSrc = edited args.testSrc;
-            }).plan
-              {
-                subcommand = "test";
-                profile = "dev";
-                cargoArgs = [
-                  "-p"
-                  "leaf"
-                ];
-                doctestArgs = null;
-                base = workspace.checks.testBuild;
-              };
+          editTree = import ../fixture/edit-tree.nix pkgs;
+          baseRun =
+            edit: cargoArgs:
+            let
+              planned =
+                (workspaceWith {
+                  src = editTree edit args.src;
+                  testSrc = editTree edit args.testSrc;
+                }).plan
+                  {
+                    subcommand = "test";
+                    profile = "dev";
+                    inherit cargoArgs;
+                    doctestArgs = null;
+                    base = workspace.checks.testBuild;
+                  };
+            in
+            lib.throwIfNot (planned.artifacts.drvPath == workspace.checks.testBuild.drvPath)
+              "${name}: the run does not inherit the test build: ${toString planned.notes}"
+              (builtins.head planned.runs);
         in
         lib.mapAttrs' (check: drv: lib.nameValuePair "${name}-${check}" drv) workspace.checks
         // {
           "${name}-base-run" =
-            lib.throwIfNot (onBase.artifacts.drvPath == workspace.checks.testBuild.drvPath)
-              "${name}: the run does not inherit the test build: ${toString onBase.notes}"
-              (builtins.head onBase.runs);
+            baseRun
+              ''
+                printf '%s\n' '#[cfg(test)] mod added { #[test] fn added() {} }' \
+                  >> crates/leaf/src/lib.rs
+              ''
+              [
+                "-p"
+                "leaf"
+              ];
+          # The build script watches data, so it has to run again while the other units stay fresh.
+          "${name}-base-script-run" = baseRun (import ../fixture/data-deletion.nix).consistent [ ];
         };
     in
     {

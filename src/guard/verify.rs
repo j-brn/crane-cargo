@@ -303,6 +303,11 @@ mod tests {
         fn script(&self, name: &str) -> String {
             let out_dir = self.root.join(format!("target/debug/build/{name}-1/out"));
             fs::create_dir_all(&out_dir).unwrap();
+
+            self.script_message(name, &out_dir)
+        }
+
+        fn script_message(&self, name: &str, out_dir: &Path) -> String {
             json!({
                 "reason": "build-script-executed",
                 "package_id": self.package_id(name).repr,
@@ -313,6 +318,32 @@ mod tests {
                 "out_dir": out_dir,
             })
             .to_string()
+        }
+
+        fn unit_in_layout(&self, name: &str, deps: &str) -> String {
+            let out = self
+                .root
+                .join(format!("target/debug/build/{name}/{HASH}/out"));
+
+            fs::create_dir_all(&out).unwrap();
+            fs::write(out.join(format!("{name}-{HASH}.d")), format!("x: {deps}\n")).unwrap();
+            let mut unit = self.unit(name, true);
+            unit["filenames"] = json!([out.join(format!("lib{name}-{HASH}.rlib"))]);
+
+            unit.to_string()
+        }
+
+        fn script_in_layout(&self, name: &str, stdout: &str) -> String {
+            let unit_dir = self
+                .root
+                .join(format!("target/debug/build/{name}/fedcba9876543210"));
+            let out_dir = unit_dir.join("out");
+
+            fs::create_dir_all(&out_dir).unwrap();
+            fs::create_dir_all(unit_dir.join("run")).unwrap();
+            fs::write(unit_dir.join("run/stdout"), stdout).unwrap();
+
+            self.script_message(name, &out_dir)
         }
 
         fn state(&self, changed: &[&str], stamped: &[&str], whole_tree: bool) -> State {
@@ -484,6 +515,33 @@ mod tests {
         let (result, output) = fixture.run(&state, &[unit, script]);
 
         assert!(result.is_err());
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn a_fresh_unit_and_build_script_in_the_unit_layout_pass() {
+        let fixture = Fixture::new();
+        let unit = fixture.unit_in_layout("leaf", "crates/leaf/src/lib.rs crates/leaf/data.txt");
+        let script = fixture.script_in_layout("leaf", "cargo::rerun-if-changed=data\n");
+        let state = fixture.state(&["crates/other/x.rs"], &[], false);
+        let (result, output) = fixture.run(&state, &[unit, script]);
+
+        result.unwrap();
+        assert!(output.exists());
+    }
+
+    #[test]
+    fn in_the_unit_layout_a_build_script_that_watched_a_deleted_file_must_have_run() {
+        let fixture = Fixture::new();
+        let unit = fixture.unit_in_layout("leaf", "crates/leaf/src/lib.rs");
+        let script = fixture.script_in_layout("leaf", "cargo::rerun-if-changed=data\n");
+        let mut state = fixture.state(&[], &[], false);
+        state
+            .deleted
+            .insert(fixture.root.join("crates/leaf/data/old.txt"));
+        let (result, output) = fixture.run(&state, &[unit, script]);
+
+        assert!(failure_text(result).contains("problems"));
         assert!(!output.exists());
     }
 
