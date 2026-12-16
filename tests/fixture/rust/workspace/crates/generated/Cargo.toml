@@ -1,0 +1,4 @@
+[package]
+name = "generated"
+version.workspace = true
+edition.workspace = true

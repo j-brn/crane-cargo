@@ -1,0 +1,56 @@
+# mkRustWorkspace: a cargo workspace's checks, plan and bases, and the crane-cargo command.
+{ mkCraneLib, cliSource }:
+/**
+  Builds the checks of a cargo workspace through the caller's `craneLib` and
+  returns them with `plan` and `bases` for the crane-cargo command and the
+  command itself as `cli`.
+
+  `commonArgs.cargoExtraArgs` is a shell fragment added after `--locked`, which the
+  library always passes. `overrides` is merged shallowly into the attributes of
+  each builder: an entry replaces the attribute of the same name. The selection
+  flags of `defaultArgs.testBuild` and `defaultArgs.nextest` should match, or
+  the nextest check recompiles the tests.
+*/
+{
+  craneLib,
+  src,
+  testSrc ? src,
+  sourceRoot ? "",
+  commonArgs ? { },
+  checkArgs ? { },
+  defaultArgs ? { },
+  overrides ? { },
+}:
+let
+  pkgs = craneLib.callPackage ({ pkgs }: pkgs) { };
+  inherit (pkgs) lib;
+  planned = import ./plan.nix {
+    inherit
+      lib
+      craneLib
+      src
+      testSrc
+      sourceRoot
+      commonArgs
+      checkArgs
+      ;
+    selection = import ./selection.nix {
+      inherit
+        lib
+        commonArgs
+        defaultArgs
+        overrides
+        ;
+    };
+    inherit (import ./base.nix) chooseBase;
+  };
+in
+{
+  checks = import ./checks.nix { inherit planned; };
+  inherit (planned) plan bases;
+  cli = import ./cli.nix {
+    inherit lib;
+    craneLib = mkCraneLib pkgs;
+    src = cliSource;
+  };
+}

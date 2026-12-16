@@ -1,0 +1,129 @@
+{
+  description = "Runs cargo test, build and clippy through crane in the Nix sandbox";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    crane.url = "github:ipetkov/crane";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      crane,
+    }:
+    let
+      forAllSystems = nixpkgs.lib.genAttrs [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+
+      moldStdenv =
+        pkgs:
+        if pkgs.stdenv.hostPlatform.isLinux then
+          pkgs.stdenvAdapters.useMoldLinker pkgs.stdenv
+        else
+          pkgs.stdenv;
+
+      mkCraneLib = pkgs: (crane.mkLib pkgs).overrideScope (_: _: { stdenvSelector = moldStdenv; });
+
+      crateSource = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./clippy.toml
+          ./src
+        ];
+      };
+
+      ownWorkspace =
+        pkgs:
+        self.lib.mkRustWorkspace {
+          craneLib = mkCraneLib pkgs;
+          src = crateSource;
+          commonArgs.strictDeps = true;
+        };
+
+      nixSource = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
+      };
+
+      nixCheck =
+        pkgs: name: tool: command:
+        pkgs.runCommand "crane-cargo-${name}" { nativeBuildInputs = [ tool ]; } ''
+          cd ${nixSource}
+          ${command}
+          touch "$out"
+        '';
+    in
+    {
+      lib.mkRustWorkspace = import ./nix/workspace.nix {
+        inherit mkCraneLib;
+        cliSource = crateSource;
+      };
+
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          workspace = ownWorkspace pkgs;
+        in
+        {
+          inherit (workspace) cli;
+          inherit (workspace.checks)
+            clippy
+            fmt
+            nextest
+            ;
+          nixfmt =
+            nixCheck pkgs "nixfmt" pkgs.nixfmt
+              "find . -name '*.nix' -print0 | xargs -0 nixfmt --check";
+          statix = nixCheck pkgs "statix" pkgs.statix "statix check .";
+          deadnix = nixCheck pkgs "deadnix" pkgs.deadnix "deadnix --fail .";
+        }
+        // import ./tests/scenarios.nix {
+          inherit
+            pkgs
+            self
+            nixpkgs
+            crane
+            ;
+        }
+      );
+
+      legacyPackages = forAllSystems (system: {
+        crane-cargo = {
+          inherit (ownWorkspace nixpkgs.legacyPackages.${system}) plan bases;
+        };
+      });
+
+      packages = forAllSystems (system: {
+        default = (ownWorkspace nixpkgs.legacyPackages.${system}).cli;
+      });
+
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = (pkgs.mkShell.override { stdenv = moldStdenv pkgs; }) {
+            packages = [
+              self.packages.${system}.default
+              pkgs.cargo
+              pkgs.cargo-nextest
+              pkgs.rustc
+              pkgs.clippy
+              pkgs.rustfmt
+              pkgs.rust-analyzer
+              pkgs.nixfmt
+              pkgs.statix
+              pkgs.deadnix
+            ];
+          };
+        }
+      );
+    };
+}

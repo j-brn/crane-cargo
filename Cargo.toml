@@ -1,0 +1,20 @@
+[package]
+name = "crane-cargo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Runs cargo test, build and clippy through crane in the Nix sandbox"
+
+[dependencies]
+anyhow = "1"
+cargo_metadata = "0.23"
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+too_many_lines = "warn"

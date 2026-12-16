@@ -1,0 +1,9 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+generated = { path = "../generated" }
+leaf = { path = "../leaf" }
+macros = { path = "../macros" }
