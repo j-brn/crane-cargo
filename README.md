@@ -102,3 +102,7 @@ A base must come from a revision you trust.
 `nix flake check` builds the library's checks and the scenario checks over `tests/fixture`; it needs import-from-derivation. `nix flake check` in `tests/toolchains` builds the fixture with a fenix and a rust-overlay toolchain. The acceptance tests are ignored by default; run them in the dev shell with `cargo nextest run --run-ignored all`.
 
 Builds on aarch64-linux and darwin are not tested.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

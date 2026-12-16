@@ -11,5 +11,6 @@ craneLib.buildPackage {
   meta = {
     description = (lib.importTOML ../Cargo.toml).package.description;
     mainProgram = "crane-cargo";
+    license = lib.licenses.mit;
   };
 }
