@@ -93,7 +93,10 @@ impl Call {
         }
 
         if !self.own.add_untracked {
-            let list: Vec<String> = untracked.iter().map(|path| printable(path)).collect();
+            let list: Vec<String> = untracked
+                .iter()
+                .map(|path| printable(&path.display().to_string()))
+                .collect();
 
             bail!(
                 "untracked files the build may need:\n  {}\nrun git add -N on them or pass --add-untracked",

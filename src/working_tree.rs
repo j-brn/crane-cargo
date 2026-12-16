@@ -1,6 +1,7 @@
 //! The git repository of the working directory.
 
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -51,18 +52,21 @@ impl WorkingTree {
     }
 
     /// The untracked files that git does not ignore.
-    pub(crate) fn untracked(&self) -> Result<Vec<String>> {
+    pub(crate) fn untracked(&self) -> Result<Vec<PathBuf>> {
         let output = self.git(["ls-files", "--others", "--exclude-standard", "-z"])?;
 
         Ok(split_nul(&output))
     }
 
     /// Marks `paths` as intent-to-add.
-    pub(crate) fn add_intent(&self, paths: &[String]) -> Result<()> {
-        let head = ["--literal-pathspecs", "add", "-N", "--"];
+    pub(crate) fn add_intent(&self, paths: &[PathBuf]) -> Result<()> {
+        let head = ["--literal-pathspecs", "add", "-N", "--"].map(OsStr::new);
 
-        self.git(head.into_iter().chain(paths.iter().map(String::as_str)))
-            .map(drop)
+        self.git(
+            head.into_iter()
+                .chain(paths.iter().map(|path| path.as_os_str())),
+        )
+        .map(drop)
     }
 
     /// The full hash of the commit `revision` names.
@@ -76,7 +80,7 @@ impl WorkingTree {
     }
 
     /// The files that differ between `revision` and the working tree.
-    pub(crate) fn changed_since(&self, revision: &str) -> Result<Vec<String>> {
+    pub(crate) fn changed_since(&self, revision: &str) -> Result<Vec<PathBuf>> {
         let output = self.git(["diff", "--name-only", "--no-renames", "-z", revision, "--"])?;
 
         Ok(split_nul(&output))
@@ -93,12 +97,10 @@ impl WorkingTree {
 /// The untracked `paths` the build may see: those in or equal to one of
 /// `entries`, cargo's manifests, lock files, build scripts and toolchain files
 /// wherever they are, and anything under a `.cargo` directory.
-pub(crate) fn seen_by_build(paths: &[String], entries: &[String]) -> Vec<String> {
+pub(crate) fn seen_by_build(paths: &[PathBuf], entries: &[PathBuf]) -> Vec<PathBuf> {
     paths
         .iter()
         .filter(|path| {
-            let path = Path::new(path);
-
             entries.iter().any(|entry| path.starts_with(entry))
                 || path
                     .file_name()
@@ -109,22 +111,34 @@ pub(crate) fn seen_by_build(paths: &[String], entries: &[String]) -> Vec<String>
         .collect()
 }
 
-fn split_nul(output: &[u8]) -> Vec<String> {
+fn split_nul(output: &[u8]) -> Vec<PathBuf> {
     output
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .map(|part| PathBuf::from(OsStr::from_bytes(part)))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
     use super::{seen_by_build, split_nul};
 
     #[test]
     fn nul_separated_output_keeps_spaces_and_drops_the_trailing_empty_part() {
-        assert_eq!(split_nul(b"a b\0c\0"), ["a b", "c"]);
+        assert_eq!(split_nul(b"a b\0c\0"), ["a b", "c"].map(PathBuf::from));
         assert!(split_nul(b"").is_empty());
+    }
+
+    #[test]
+    fn nul_separated_output_keeps_non_utf8_names() {
+        let paths = split_nul(b"a\xffb\0c\0");
+
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0], PathBuf::from(OsStr::from_bytes(b"a\xffb")));
     }
 
     #[test]
@@ -136,12 +150,12 @@ mod tests {
             "docs/a.png",
             "sub/src/y.rs",
         ]
-        .map(String::from);
-        let entries = ["src", "Cargo.toml"].map(String::from);
+        .map(PathBuf::from);
+        let entries = ["src", "Cargo.toml"].map(PathBuf::from);
 
         assert_eq!(
             seen_by_build(&untracked, &entries),
-            ["src/new.rs", "Cargo.toml"]
+            ["src/new.rs", "Cargo.toml"].map(PathBuf::from)
         );
     }
 
@@ -159,7 +173,7 @@ mod tests {
             "notes/build.rs.txt",
             "a/cargo/x",
         ]
-        .map(String::from);
+        .map(PathBuf::from);
 
         assert_eq!(
             seen_by_build(&untracked, &[]),
@@ -172,6 +186,7 @@ mod tests {
                 "z/.cargo/config.toml",
                 ".cargo/config.toml",
             ]
+            .map(PathBuf::from)
         );
     }
 }

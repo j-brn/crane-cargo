@@ -1,7 +1,7 @@
 //! Everything `crane-cargo` asks of the `nix` command, and the Nix text it writes.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -93,7 +93,7 @@ pub(crate) struct Plan {
     pub(crate) artifacts: Derivation,
     pub(crate) notes: Vec<String>,
     pub(crate) profile_dir: String,
-    pub(crate) source_entries: Vec<String>,
+    pub(crate) source_entries: Vec<PathBuf>,
 }
 
 /// Whether a build leaves a link to its output.
@@ -139,10 +139,9 @@ impl Plan {
         }
 
         for entry in &self.source_entries {
-            let path = Path::new(entry);
             let escapes =
-                path.is_absolute() || path.components().any(|c| c == Component::ParentDir);
-            if entry.is_empty() || escapes {
+                entry.is_absolute() || entry.components().any(|c| c == Component::ParentDir);
+            if entry.as_os_str().is_empty() || escapes {
                 bail!("plan field sourceEntries holds an unusable path: {entry:?}");
             }
         }
@@ -230,6 +229,8 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     use super::{
@@ -349,7 +350,7 @@ mod tests {
         let mut parent = plan();
         parent.source_entries.push("a/../../b".into());
         let mut empty = plan();
-        empty.source_entries.push(String::new());
+        empty.source_entries.push(PathBuf::new());
 
         for (field, bad) in [
             ("profileDir", dir),

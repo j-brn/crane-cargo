@@ -1,7 +1,7 @@
 //! The nextest filterset for the packages that changed files belong to.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::workspace::{self, Member};
 
@@ -17,7 +17,7 @@ pub(crate) enum Changed {
 impl Changed {
     /// Maps the changed files, relative to `root`, to `members` and builds the
     /// filterset. `members` leaves out a package that sits at the workspace root.
-    pub(crate) fn from_files(members: &[&Member], root: &Path, files: &[String]) -> Self {
+    pub(crate) fn from_files(members: &[&Member], root: &Path, files: &[PathBuf]) -> Self {
         let mut names = BTreeSet::new();
 
         for file in files {
@@ -37,7 +37,7 @@ impl Changed {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::Changed;
     use crate::workspace::Member;
@@ -50,7 +50,7 @@ mod tests {
 
     fn run(members: &[Member], paths: &[&str]) -> Changed {
         let refs: Vec<&Member> = members.iter().collect();
-        let files: Vec<String> = paths.iter().copied().map(String::from).collect();
+        let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
 
         Changed::from_files(&refs, Path::new("/r"), &files)
     }
@@ -91,9 +91,10 @@ mod tests {
         let lock = Changed::from_files(
             &nested,
             Path::new("/r"),
-            &["sub/x.rs", "Cargo.lock"].map(String::from),
+            &["sub/x.rs", "Cargo.lock"].map(PathBuf::from),
         );
-        let inside = Changed::from_files(&nested, Path::new("/r"), &["sub/x.rs"].map(String::from));
+        let inside =
+            Changed::from_files(&nested, Path::new("/r"), &["sub/x.rs"].map(PathBuf::from));
 
         assert_eq!(lock, Changed::Workspace);
         assert_eq!(inside, Changed::Filterset("rdeps(=sub)".into()));
