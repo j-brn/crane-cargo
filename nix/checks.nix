@@ -1,6 +1,26 @@
-# The standard and optional checks. A check of a run is the plan of a default request in checkProfile; package builds in release.
-{ planned, checkProfile }:
+# The standard and optional checks, including those that read only the source. A check of a run is the plan of a default request in checkProfile; package builds in release.
+{
+  lib,
+  craneLib,
+  advisory-db,
+  srcArgs,
+  builderArgs,
+  planned,
+  checkProfile,
+}:
 let
+  fmt = craneLib.cargoFmt (srcArgs // builderArgs.sourceCheckArgs "fmt");
+
+  audit =
+    lib.throwIf (advisory-db == null)
+      "crane-cargo: the audit check needs the advisory-db argument of mkRustWorkspace"
+      craneLib.cargoAudit
+      (srcArgs // { inherit advisory-db; } // builderArgs.sourceCheckArgs "audit");
+
+  deny = craneLib.cargoDeny (srcArgs // builderArgs.sourceCheckArgs "deny");
+
+  taploFmt = craneLib.taploFmt (srcArgs // builderArgs.sourceCheckArgs "taploFmt");
+
   defaultRuns =
     subcommand: profile:
     (planned.plan {
@@ -17,7 +37,7 @@ in
     deps = planned.deps checkProfile;
     package = builtins.head (defaultRuns "build" "release");
     clippy = defaultRun "clippy";
-    inherit (planned) fmt;
+    inherit fmt;
     testBuild = planned.bases {
       subcommand = "test";
       profile = checkProfile;
@@ -30,6 +50,6 @@ in
     doc = defaultRun "doc";
     llvmCov = defaultRun "llvm-cov";
     tarpaulin = defaultRun "tarpaulin";
-    inherit (planned) audit deny taploFmt;
+    inherit audit deny taploFmt;
   };
 }

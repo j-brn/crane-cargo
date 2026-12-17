@@ -1,12 +1,13 @@
-//! Cargo's argument list: profile flags, rejected flags and the arguments that
-//! decide whether the doctests run.
+//! Cargo's argument list: profile flags, the flags each subcommand rejects or
+//! passes on, and the arguments that decide whether the doctests run.
 
 use std::slice::Iter;
 
 use anyhow::{Context, Result, bail};
 
+use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
 use crate::cli::own_flag;
-use crate::request::{self, LLVM_COV_REPORTS, Subcommand, TARPAULIN_REPORTS};
+use crate::request::{self, Subcommand};
 use crate::workspace::Member;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,7 +43,6 @@ enum Class {
     NarrowValue,
     NarrowBare,
     PassValue,
-    Dropped,
     Other,
 }
 
@@ -66,8 +66,6 @@ impl Class {
         }
 
         match (subcommand, name) {
-            // The library always passes --no-deps, and cargo refuses it twice.
-            (Subcommand::Doc, "--no-deps") => Ok(Self::Dropped),
             (Subcommand::Tarpaulin, "--config") => Ok(Self::PassValue),
             _ => Self::common_to_all(name),
         }
@@ -121,7 +119,8 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
             | "--json" | "--text" | "--cobertura" | "--codecov" | "--summary-only",
         ) => {
             return Some(format!(
-                "the reports are written to target/{LLVM_COV_REPORTS}"
+                "the reports are written to target/{}",
+                llvm_cov_reports()
             ));
         }
         (Subcommand::LlvmCov, "--ignore-filename-regex" | "--exclude") => LLVM_COV_LATER,
@@ -134,7 +133,8 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
         (Subcommand::LlvmCov | Subcommand::Tarpaulin, "--no-run") => NEEDS_TESTS,
         (Subcommand::Tarpaulin, "--out" | "-o" | "--output-dir") => {
             return Some(format!(
-                "the reports are written to target/{TARPAULIN_REPORTS}"
+                "the reports are written to target/{}",
+                tarpaulin_reports()
             ));
         }
         (Subcommand::Tarpaulin, "--root" | "-r") => "the sandbox sets the root",
@@ -147,21 +147,18 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
     Some(reason.to_owned())
 }
 
-/// Whether `token`, the first cargo argument left after the profile flags,
-/// is the `test` that cargo-llvm-cov runs by default and that is dropped. It
-/// rejects the cargo-llvm-cov subcommands that do not run the tests.
-fn is_default_llvm_cov_test(subcommand: Subcommand, token: &str) -> Result<bool> {
-    if subcommand != Subcommand::LlvmCov {
-        return Ok(false);
-    }
-
-    if ["run", "report", "clean", "show-env", "nextest-archive"].contains(&token) {
+/// Rejects `token`, the first cargo argument left after the profile flags, when
+/// it is a cargo-llvm-cov subcommand that does not run the tests.
+fn reject_llvm_cov_subcommand(subcommand: Subcommand, token: &str) -> Result<()> {
+    if subcommand == Subcommand::LlvmCov
+        && ["run", "report", "clean", "show-env", "nextest-archive"].contains(&token)
+    {
         bail!(
             "{token} is not supported: llvm-cov runs the tests and writes the reports itself, so only test and nextest can come first"
         );
     }
 
-    Ok(token == "test")
+    Ok(())
 }
 
 fn rejection(name: &str) -> Option<&'static str> {
@@ -270,9 +267,8 @@ impl Parsed {
             if parsed.cargo_args.is_empty()
                 && matches!(class, Class::Other)
                 && !token.starts_with('-')
-                && is_default_llvm_cov_test(subcommand, token)?
             {
-                continue;
+                reject_llvm_cov_subcommand(subcommand, token)?;
             }
 
             if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
@@ -312,7 +308,6 @@ impl Parsed {
                 self.cargo_args.extend(raw);
             }
             Class::PassValue => self.cargo_args.extend(raw),
-            Class::Dropped => {}
             Class::Other => {
                 self.narrowed |= !token.starts_with('-');
                 self.cargo_args.extend(raw);
@@ -786,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn doc_rejects_open_and_drops_no_deps() {
+    fn doc_rejects_open_and_passes_no_deps_on() {
         assert_eq!(
             message(Subcommand::Doc, &["--open"]),
             "--open is not supported: the documentation is written to target/doc"
@@ -795,9 +790,8 @@ mod tests {
         let result = parse_for(Subcommand::Doc, &["--no-deps", "--release", "--workspace"])
             .expect("accepted");
 
-        assert_eq!(result.cargo_args, ["--workspace"]);
+        assert_eq!(result.cargo_args, ["--no-deps", "--workspace"]);
         assert_eq!(result.profile, "release");
-        assert!(message(Subcommand::Doc, &["--no-deps=x"]).contains("does not take a value"));
     }
 
     #[test]
@@ -850,15 +844,22 @@ mod tests {
     }
 
     #[test]
-    fn llvm_cov_drops_a_leading_test_and_keeps_a_leading_nextest() {
+    fn llvm_cov_keeps_a_leading_test_and_nextest() {
         let test = parse_for(Subcommand::LlvmCov, &["test", "--workspace"]).expect("accepted");
         let nextest =
             parse_for(Subcommand::LlvmCov, &["nextest", "--workspace"]).expect("accepted");
         let later = parse_for(Subcommand::LlvmCov, &["-p", "x", "test"]).expect("accepted");
 
-        assert_eq!(test.cargo_args, ["--workspace"]);
+        assert_eq!(test.cargo_args, ["test", "--workspace"]);
         assert_eq!(nextest.cargo_args, ["nextest", "--workspace"]);
         assert_eq!(later.cargo_args, ["-p", "x", "test"]);
+    }
+
+    #[test]
+    fn llvm_cov_passes_a_word_after_a_leading_test_on_as_a_filter() {
+        let result = parse_for(Subcommand::LlvmCov, &["test", "report"]).expect("accepted");
+
+        assert_eq!(result.cargo_args, ["test", "report"]);
     }
 
     #[test]
@@ -870,8 +871,7 @@ mod tests {
         ] {
             let result = parse_for(Subcommand::LlvmCov, list).expect("accepted");
 
-            assert_eq!(result.cargo_args, ["--workspace"], "{list:?}");
-            assert!(!result.narrowed, "{list:?}");
+            assert_eq!(result.cargo_args, ["test", "--workspace"], "{list:?}");
         }
 
         let nextest = parse_for(Subcommand::LlvmCov, &["--release", "nextest"]).expect("accepted");

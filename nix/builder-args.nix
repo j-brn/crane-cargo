@@ -139,24 +139,36 @@ let
     };
     doc = cargoArgs: {
       cargoExtraArgs = locked;
-      cargoDocExtraArgs = "--no-deps ${
-        lib.escapeShellArgs (lib.remove "--no-deps" (if cargoArgs == [ ] then defaults.doc else cargoArgs))
-      }";
+      cargoDocExtraArgs =
+        let
+          withoutNoDeps = lib.remove "--no-deps";
+          given = withoutNoDeps cargoArgs;
+        in
+        "--no-deps ${lib.escapeShellArgs (if given == [ ] then withoutNoDeps defaults.doc else given)}";
     };
     llvmCov =
       cargoArgs:
       let
-        withoutNextest =
-          args: if args != [ ] && builtins.head args == "nextest" then builtins.tail args else args;
-        chosen = if cargoArgs == [ ] then defaults.llvmCov else cargoArgs;
-        nextest = withoutNextest chosen != chosen;
-        rest = withoutNextest chosen;
+        commands = [
+          "test"
+          "nextest"
+        ];
+        split =
+          args:
+          let
+            led = args != [ ] && lib.elem (builtins.head args) commands;
+          in
+          {
+            command = if led then builtins.head args else builtins.head commands;
+            rest = if led then builtins.tail args else args;
+          };
+        given = split (if cargoArgs == [ ] then defaults.llvmCov else cargoArgs);
       in
       {
         cargoExtraArgs = locked;
-        cargoLlvmCovCommand = if nextest then "nextest" else "test";
+        cargoLlvmCovCommand = given.command;
         cargoLlvmCovExtraArgs = "--no-report ${
-          lib.escapeShellArgs (if rest == [ ] then withoutNextest defaults.llvmCov else rest)
+          lib.escapeShellArgs (if given.rest == [ ] then (split defaults.llvmCov).rest else given.rest)
         }";
       };
     tarpaulin = cargoArgs: {
@@ -181,9 +193,11 @@ in
     The crane attributes of `builder` for a profile and call-time cargo arguments,
     with `overrides.${builder}` merged last. An empty `cargoArgs` selects the
     builder's default arguments; deps and testBuild always use their defaults.
-    A leading `nextest` in the llvmCov arguments selects `cargo llvm-cov nextest`
-    over `cargo llvm-cov test`; the default arguments apply when nothing else remains.
-    The doc builder always passes `--no-deps` and drops it from the arguments.
+    A leading `test` or `nextest` in the llvmCov arguments, or in its default
+    arguments, is dropped; `nextest` selects `cargo llvm-cov nextest`
+    over `cargo llvm-cov test`. The default arguments apply when nothing else remains.
+    The doc builder always passes `--no-deps` and drops it from the arguments,
+    before it decides whether the default arguments apply.
   */
   craneArgs =
     builder:

@@ -140,6 +140,27 @@ let
     subcommand = "llvm-cov";
     cargoArgs = [ "nextest" ];
   };
+  docBareNoDeps = runOf defaultWorkspace {
+    subcommand = "doc";
+    cargoArgs = [ "--no-deps" ];
+  };
+  llvmCovLeadingTest = runOf defaultWorkspace {
+    subcommand = "llvm-cov";
+    cargoArgs = [ "test" ] ++ leaf;
+  };
+  llvmCovBareTest = runOf defaultWorkspace {
+    subcommand = "llvm-cov";
+    cargoArgs = [ "test" ];
+  };
+  llvmCovTestDefaults = runOf (workspaceWith { defaultArgs.llvmCov = [ "test" ] ++ leaf; }) {
+    subcommand = "llvm-cov";
+  };
+  llvmCovNextestDefaultsBareTest =
+    runOf (workspaceWith { defaultArgs.llvmCov = [ "nextest" ] ++ leaf; })
+      {
+        subcommand = "llvm-cov";
+        cargoArgs = [ "test" ];
+      };
   tarpaulinLeaf = runOf defaultWorkspace {
     subcommand = "tarpaulin";
     cargoArgs = leaf;
@@ -173,6 +194,23 @@ let
     assert lib.assertMsg (has ''llvm-cov "nextest" --locked --no-report --workspace'' (
       commandOf llvmCovBareNextest.run
     )) "a bare nextest gets no default arguments";
+    assert lib.assertMsg (
+      has "doc --locked --no-deps --workspace" (commandOf docBareNoDeps.run)
+      && !(has "--no-deps --no-deps" (commandOf docBareNoDeps.run))
+    ) "a bare --no-deps in the doc arguments does not get the default arguments";
+    assert lib.assertMsg (
+      has ''llvm-cov "test" --locked --no-report -p leaf'' (commandOf llvmCovLeadingTest.run)
+      && !(has "test test" (commandOf llvmCovLeadingTest.run))
+    ) "a leading test is not dropped from the llvm-cov arguments";
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report --workspace'' (
+      commandOf llvmCovBareTest.run
+    )) "a bare test gets no default arguments";
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report -p leaf'' (
+      commandOf llvmCovTestDefaults.run
+    )) "a leading test in defaultArgs.llvmCov is not dropped";
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report -p leaf'' (
+      commandOf llvmCovNextestDefaultsBareTest.run
+    )) "a bare test does not win over a nextest in defaultArgs.llvmCov";
     assert lib.assertMsg (
       !onX86
       ||

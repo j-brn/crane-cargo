@@ -1,6 +1,7 @@
 //! `crane-cargo` runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the
 //! Nix sandbox.
 
+mod after_run;
 mod call;
 mod cargo_args;
 mod cli;

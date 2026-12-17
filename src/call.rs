@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::after_run::AfterRun;
 use crate::cargo_args::Parsed;
 use crate::cli::OwnFlags;
 use crate::filter::Changed;
 use crate::install;
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
-use crate::request::{AfterRun, Base, Request, Subcommand};
+use crate::request::{Base, Request, Subcommand};
 use crate::working_tree::{self, WorkingTree};
 use crate::workspace::Workspace;
 
@@ -195,7 +196,7 @@ impl Call {
             )?;
         }
 
-        match self.subcommand.after_run() {
+        match AfterRun::of(self.subcommand) {
             AfterRun::CachedPass => self.run_cached(plan),
             AfterRun::Binaries => self.install_binaries(plan),
             AfterRun::Directory { from, to, print } => {
@@ -243,7 +244,7 @@ impl Call {
         let destination = target.join(&plan.profile_dir);
 
         for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
-            for installed in install::files(&output, &destination, target)? {
+            for installed in install::binaries(&output, &destination, target)? {
                 println!("installed {}", printable(&installed.display().to_string()));
             }
         }

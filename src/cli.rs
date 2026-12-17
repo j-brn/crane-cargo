@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Command, CommandFactory, Parser};
 
-use crate::request::{LLVM_COV_REPORTS, Subcommand, TARPAULIN_REPORTS};
+use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
+use crate::request::Subcommand;
 
 /// Runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox.
 #[derive(Parser, Debug)]
@@ -122,12 +123,12 @@ pub(crate) enum Invocation {
     /// Run cargo llvm-cov through crane and copy the reports into the target directory.
     #[command(
         name = "llvm-cov",
-        after_help = format!("Every other argument goes to cargo llvm-cov; a leading nextest runs the tests with cargo nextest.\nThe reports are written to <target>/{LLVM_COV_REPORTS}.")
+        after_help = format!("Every other argument goes to cargo llvm-cov; a leading nextest runs the tests with cargo nextest.\nThe reports are written to <target>/{}.", llvm_cov_reports())
     )]
     LlvmCov(CallArgs),
     /// Run cargo tarpaulin through crane and copy the reports into the target directory.
     #[command(
-        after_help = format!("Every other argument goes to cargo tarpaulin. It runs on x86_64-linux only.\nThe reports are written to <target>/{TARPAULIN_REPORTS}.")
+        after_help = format!("Every other argument goes to cargo tarpaulin. It runs on x86_64-linux only.\nThe reports are written to <target>/{}.", tarpaulin_reports())
     )]
     Tarpaulin(CallArgs),
     /// Run a step of the guard inside the sandbox.

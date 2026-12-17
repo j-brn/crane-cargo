@@ -36,32 +36,50 @@ let
     craneLib = mkCraneLib pkgs;
     src = cliSource;
   };
+  srcArgs = commonArgs // {
+    inherit src;
+  };
+  builderArgs = import ./builder-args.nix {
+    inherit
+      lib
+      commonArgs
+      defaultArgs
+      overrides
+      ;
+  };
   planned = import ./plan.nix {
     inherit
       lib
       pkgs
       craneLib
-      advisory-db
       src
       testSrc
       sourceRoot
       commonArgs
+      srcArgs
       checkArgs
+      builderArgs
       ;
-    builderArgs = import ./builder-args.nix {
-      inherit
-        lib
-        commonArgs
-        defaultArgs
-        overrides
-        ;
-    };
     baseModule = import ./base.nix { inherit lib pkgs; };
     guardModule = import ./guard.nix { inherit lib pkgs cli; };
   };
 in
 {
-  inherit (import ./checks.nix { inherit planned checkProfile; }) checks optionalChecks;
+  inherit
+    (import ./checks.nix {
+      inherit
+        lib
+        craneLib
+        advisory-db
+        srcArgs
+        builderArgs
+        planned
+        checkProfile
+        ;
+    })
+    checks
+    optionalChecks
+    ;
   inherit (planned) plan bases;
   inherit cli;
 }

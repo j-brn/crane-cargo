@@ -16,7 +16,7 @@ use walkdir::WalkDir;
 ///
 /// Fails when the destination lies outside the target directory, a directory
 /// cannot be read or a file cannot be copied.
-pub(crate) fn files(
+pub(crate) fn binaries(
     output: &Path,
     destination: &Path,
     target_directory: &Path,
@@ -165,7 +165,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
-    use super::{directory, files};
+    use super::{binaries, directory};
 
     struct Setup {
         output: tempfile::TempDir,
@@ -194,7 +194,7 @@ mod tests {
         let destination = setup.target.path().join("debug");
 
         let copies =
-            files(setup.output.path(), &destination, setup.target.path()).expect("install");
+            binaries(setup.output.path(), &destination, setup.target.path()).expect("install");
 
         assert_eq!(copies.len(), 2);
         assert_eq!(
@@ -221,12 +221,12 @@ mod tests {
     fn replaces_read_only_copies_of_an_earlier_call() {
         let setup = setup();
         let destination = setup.target.path().join("debug");
-        files(setup.output.path(), &destination, setup.target.path()).expect("first");
+        binaries(setup.output.path(), &destination, setup.target.path()).expect("first");
         fs::set_permissions(destination.join("tool"), fs::Permissions::from_mode(0o555))
             .expect("read-only copy");
         fs::write(setup.output.path().join("bin/tool"), "two").expect("new source");
 
-        files(setup.output.path(), &destination, setup.target.path()).expect("second");
+        binaries(setup.output.path(), &destination, setup.target.path()).expect("second");
 
         assert_eq!(
             fs::read_to_string(destination.join("tool")).expect("tool"),
@@ -245,7 +245,7 @@ mod tests {
         symlink(elsewhere.path(), output.join("lib")).expect("dir link");
         let destination = setup.target.path().join("debug");
 
-        let copies = files(output, &destination, setup.target.path()).expect("install");
+        let copies = binaries(output, &destination, setup.target.path()).expect("install");
 
         assert_eq!(
             copies,
@@ -263,7 +263,7 @@ mod tests {
         symlink(outside.path(), &destination).expect("link out");
 
         let error =
-            files(setup.output.path(), &destination, setup.target.path()).expect_err("refused");
+            binaries(setup.output.path(), &destination, setup.target.path()).expect_err("refused");
 
         assert!(error.to_string().contains("outside the target directory"));
         assert!(!outside.path().join("tool").exists());

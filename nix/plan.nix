@@ -1,22 +1,19 @@
-# Requests turned into the derivations of their runs, and the checks that read only the source.
+# Requests turned into the derivations of their runs.
 {
   lib,
   pkgs,
   craneLib,
-  advisory-db,
   src,
   testSrc,
   sourceRoot,
   commonArgs,
+  srcArgs,
   checkArgs,
   builderArgs,
   baseModule,
   guardModule,
 }:
 let
-  srcArgs = commonArgs // {
-    inherit src;
-  };
   testArgs = commonArgs // {
     src = testSrc;
     doCheck = true;
@@ -263,7 +260,7 @@ in
       };
       planned =
         bySubcommand.${subcommand}
-          or (throw "crane-cargo: unknown subcommand ${subcommand}; expected test, build, clippy, doc, llvm-cov or tarpaulin");
+          or (throw "crane-cargo: unknown subcommand ${subcommand}; expected ${lib.concatStringsSep ", " (lib.attrNames bySubcommand)}");
     in
     {
       inherit (planned) runs artifacts notes;
@@ -281,29 +278,4 @@ in
     The dependency base of `profile`.
   */
   inherit deps;
-
-  /**
-    The fmt check.
-  */
-  fmt = craneLib.cargoFmt (srcArgs // builderArgs.sourceCheckArgs "fmt");
-
-  /**
-    The audit check of `Cargo.lock` against `advisory-db`. Throws when the
-    workspace has no `advisory-db`.
-  */
-  audit =
-    lib.throwIf (advisory-db == null)
-      "crane-cargo: the audit check needs the advisory-db argument of mkRustWorkspace"
-      craneLib.cargoAudit
-      (srcArgs // { inherit advisory-db; } // builderArgs.sourceCheckArgs "audit");
-
-  /**
-    The cargo-deny check, which reads `deny.toml` from the source.
-  */
-  deny = craneLib.cargoDeny (srcArgs // builderArgs.sourceCheckArgs "deny");
-
-  /**
-    The taplo check of the TOML formatting.
-  */
-  taploFmt = craneLib.taploFmt (srcArgs // builderArgs.sourceCheckArgs "taploFmt");
 }
