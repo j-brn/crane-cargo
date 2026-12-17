@@ -1,11 +1,12 @@
-//! `crane-cargo` runs cargo test, build and clippy through crane in the Nix sandbox.
+//! `crane-cargo` runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the
+//! Nix sandbox.
 
-mod binaries;
 mod call;
 mod cargo_args;
 mod cli;
 mod filter;
 mod guard;
+mod install;
 mod nix;
 mod process;
 mod request;

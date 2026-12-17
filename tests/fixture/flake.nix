@@ -56,6 +56,11 @@
               sourceRoot=.
             '';
           };
+          # nixpkgs' rustc ships without llvm-tools, so cargo-llvm-cov gets the LLVM rustc was built with.
+          overrides.llvmCov = {
+            LLVM_COV = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-cov";
+            LLVM_PROFDATA = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-profdata";
+          };
         };
 
       workspace =

@@ -439,3 +439,51 @@ fn an_own_flag_after_a_cargo_argument_is_an_error() {
         .assert_failure()
         .assert_contains("--rerun must come before the first cargo argument");
 }
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn doc_writes_the_documentation_into_the_target_directory() {
+    let repo = Repo::new();
+
+    repo.call(&["doc"])
+        .assert_success()
+        .assert_contains("installed ");
+
+    assert!(repo.path("target/doc/leaf/index.html").is_file());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn llvm_cov_writes_the_reports_and_prints_the_summary() {
+    let repo = Repo::new();
+
+    repo.call(&["llvm-cov"])
+        .assert_success()
+        .assert_contains("installed ")
+        .assert_contains("TOTAL");
+
+    assert!(repo.path("target/llvm-cov/lcov.info").is_file());
+    assert!(repo.path("target/llvm-cov/html/index.html").is_file());
+    assert!(repo.path("target/llvm-cov/summary.txt").is_file());
+
+    repo.call(&["llvm-cov", "--add-untracked"])
+        .assert_success()
+        .assert_lacks("Compiling")
+        .assert_contains("TOTAL");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn tarpaulin_writes_the_reports_into_the_target_directory() {
+    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        return;
+    }
+
+    let repo = Repo::new();
+
+    repo.call(&["tarpaulin"])
+        .assert_success()
+        .assert_contains("installed ");
+
+    assert!(repo.path("target/tarpaulin/cobertura.xml").is_file());
+}

@@ -14,6 +14,12 @@ let
     "testBuild"
     "nextest"
     "doctest"
+    "doc"
+    "llvmCov"
+    "tarpaulin"
+    "audit"
+    "deny"
+    "taploFmt"
   ];
 
   withKnownKeys =
@@ -39,6 +45,15 @@ let
     testBuild = [ "--workspace" ];
     nextest = [ "--workspace" ];
     doctest = [ "--workspace" ];
+    doc = [ "--workspace" ];
+    llvmCov = [ "--workspace" ];
+    tarpaulin = [ "--workspace" ];
+    audit = [
+      "--ignore"
+      "yanked"
+    ];
+    deny = [ ];
+    taploFmt = [ ];
   }
   // withKnownKeys "defaultArgs" defaultArgs;
 
@@ -54,6 +69,13 @@ let
     "cargoNextestPartitionsExtraArgs"
     "cargoNextestArchiveExtraArgs"
     "cargoTestExtraArgs"
+    "cargoDocExtraArgs"
+    "cargoLlvmCovExtraArgs"
+    "cargoLlvmCovCommand"
+    "cargoTarpaulinExtraArgs"
+    "cargoAuditExtraArgs"
+    "cargoDenyExtraArgs"
+    "taploExtraArgs"
   ];
 
   commonExtraArgs = commonArgs.cargoExtraArgs or "";
@@ -115,6 +137,43 @@ let
       cargoExtraArgs = locked;
       cargoTestExtraArgs = cargoArgsOr "doctest" cargoArgs;
     };
+    doc = cargoArgs: {
+      cargoExtraArgs = locked;
+      cargoDocExtraArgs = "--no-deps ${
+        lib.escapeShellArgs (lib.remove "--no-deps" (if cargoArgs == [ ] then defaults.doc else cargoArgs))
+      }";
+    };
+    llvmCov =
+      cargoArgs:
+      let
+        withoutNextest =
+          args: if args != [ ] && builtins.head args == "nextest" then builtins.tail args else args;
+        chosen = if cargoArgs == [ ] then defaults.llvmCov else cargoArgs;
+        nextest = withoutNextest chosen != chosen;
+        rest = withoutNextest chosen;
+      in
+      {
+        cargoExtraArgs = locked;
+        cargoLlvmCovCommand = if nextest then "nextest" else "test";
+        cargoLlvmCovExtraArgs = "--no-report ${
+          lib.escapeShellArgs (if rest == [ ] then withoutNextest defaults.llvmCov else rest)
+        }";
+      };
+    tarpaulin = cargoArgs: {
+      cargoExtraArgs = locked;
+      cargoTarpaulinExtraArgs = "--skip-clean --out xml --out html --output-dir $out ${cargoArgsOr "tarpaulin" cargoArgs}";
+    };
+  };
+
+  sourceChecks = {
+    fmt.cargoExtraArgs = lib.escapeShellArgs defaults.fmt;
+    audit.cargoAuditExtraArgs = lib.escapeShellArgs defaults.audit;
+    deny = {
+      cargoExtraArgs = "";
+      cargoDenyExtraArgs = lib.escapeShellArgs defaults.deny;
+      cargoDenyChecks = "bans licenses sources";
+    };
+    taploFmt.taploExtraArgs = lib.escapeShellArgs defaults.taploFmt;
   };
 in
 {
@@ -122,6 +181,9 @@ in
     The crane attributes of `builder` for a profile and call-time cargo arguments,
     with `overrides.${builder}` merged last. An empty `cargoArgs` selects the
     builder's default arguments; deps and testBuild always use their defaults.
+    A leading `nextest` in the llvmCov arguments selects `cargo llvm-cov nextest`
+    over `cargo llvm-cov test`; the default arguments apply when nothing else remains.
+    The doc builder always passes `--no-deps` and drops it from the arguments.
   */
   craneArgs =
     builder:
@@ -133,13 +195,11 @@ in
     // builderOverrides builder;
 
   /**
-    The crane attributes of the fmt check. fmt gets neither `--locked` nor
-    `commonArgs.cargoExtraArgs`, since cargo fmt accepts neither.
+    The crane attributes of `check`, one of the checks that read only the source:
+    fmt, audit, deny or taploFmt. None gets `--locked` or
+    `commonArgs.cargoExtraArgs`, since these tools take no cargo build arguments.
   */
-  fmtArgs = {
-    cargoExtraArgs = lib.escapeShellArgs defaults.fmt;
-  }
-  // builderOverrides "fmt";
+  sourceCheckArgs = check: sourceChecks.${check} // builderOverrides check;
 
   /**
     The directory under the target directory where cargo puts the output of `profile`.

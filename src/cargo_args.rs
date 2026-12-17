@@ -6,7 +6,7 @@ use std::slice::Iter;
 use anyhow::{Context, Result, bail};
 
 use crate::cli::own_flag;
-use crate::request::{self, Subcommand};
+use crate::request::{self, LLVM_COV_REPORTS, Subcommand, TARPAULIN_REPORTS};
 use crate::workspace::Member;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +42,7 @@ enum Class {
     NarrowValue,
     NarrowBare,
     PassValue,
+    Dropped,
     Other,
 }
 
@@ -59,7 +60,20 @@ impl Class {
         )
     }
 
-    fn from_flag(name: &str) -> Result<Self> {
+    fn from_flag(subcommand: Subcommand, name: &str) -> Result<Self> {
+        if let Some(reason) = subcommand_rejection(subcommand, name) {
+            bail!("{name} is not supported: {reason}");
+        }
+
+        match (subcommand, name) {
+            // The library always passes --no-deps, and cargo refuses it twice.
+            (Subcommand::Doc, "--no-deps") => Ok(Self::Dropped),
+            (Subcommand::Tarpaulin, "--config") => Ok(Self::PassValue),
+            _ => Self::common_to_all(name),
+        }
+    }
+
+    fn common_to_all(name: &str) -> Result<Self> {
         let class = match name {
             "--release" | "-r" => Self::Release,
             "--profile" => Self::Profile,
@@ -95,6 +109,61 @@ impl Class {
     }
 }
 
+fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
+    const LLVM_COV_LATER: &str = "the reports are made by a later step that does not see it";
+    const NEEDS_TESTS: &str = "the reports need the tests to run";
+
+    let reason = match (subcommand, name) {
+        (Subcommand::Doc, "--open") => "the documentation is written to target/doc",
+        (
+            Subcommand::LlvmCov,
+            "--open" | "--output-path" | "--output-dir" | "--no-report" | "--html" | "--lcov"
+            | "--json" | "--text" | "--cobertura" | "--codecov" | "--summary-only",
+        ) => {
+            return Some(format!(
+                "the reports are written to target/{LLVM_COV_REPORTS}"
+            ));
+        }
+        (Subcommand::LlvmCov, "--ignore-filename-regex" | "--exclude") => LLVM_COV_LATER,
+        (Subcommand::LlvmCov, flag)
+            if flag.starts_with("--fail-under-") || flag.starts_with("--fail-uncovered-") =>
+        {
+            LLVM_COV_LATER
+        }
+        (Subcommand::LlvmCov, "--no-clean") => "the sandbox run always starts clean",
+        (Subcommand::LlvmCov | Subcommand::Tarpaulin, "--no-run") => NEEDS_TESTS,
+        (Subcommand::Tarpaulin, "--out" | "-o" | "--output-dir") => {
+            return Some(format!(
+                "the reports are written to target/{TARPAULIN_REPORTS}"
+            ));
+        }
+        (Subcommand::Tarpaulin, "--root" | "-r") => "the sandbox sets the root",
+        (Subcommand::Tarpaulin, "--print-rust-flags" | "--print-rustdoc-flags") => {
+            "it prints and exits without a report"
+        }
+        _ => return None,
+    };
+
+    Some(reason.to_owned())
+}
+
+/// Whether `token`, the first cargo argument left after the profile flags,
+/// is the `test` that cargo-llvm-cov runs by default and that is dropped. It
+/// rejects the cargo-llvm-cov subcommands that do not run the tests.
+fn is_default_llvm_cov_test(subcommand: Subcommand, token: &str) -> Result<bool> {
+    if subcommand != Subcommand::LlvmCov {
+        return Ok(false);
+    }
+
+    if ["run", "report", "clean", "show-env", "nextest-archive"].contains(&token) {
+        bail!(
+            "{token} is not supported: llvm-cov runs the tests and writes the reports itself, so only test and nextest can come first"
+        );
+    }
+
+    Ok(token == "test")
+}
+
 fn rejection(name: &str) -> Option<&'static str> {
     match name {
         "--locked" => Some("the sandbox always runs with --locked"),
@@ -109,7 +178,7 @@ fn rejection(name: &str) -> Option<&'static str> {
     }
 }
 
-fn split_flag(token: &str) -> (&str, Option<&str>) {
+fn split_flag(subcommand: Subcommand, token: &str) -> (&str, Option<&str>) {
     if token.starts_with("--") {
         return match token.split_once('=') {
             Some((name, value)) => (name, Some(value)),
@@ -121,7 +190,7 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         // A rejected flag splits too, so the rejection names it.
         Some(short)
             if token.len() > 2
-                && match Class::from_flag(short) {
+                && match Class::from_flag(subcommand, short) {
                     Ok(class) => class.takes_value(),
                     Err(_) => true,
                 } =>
@@ -188,7 +257,7 @@ impl Parsed {
                 break;
             }
 
-            let (name, attached) = split_flag(token);
+            let (name, attached) = split_flag(subcommand, token);
 
             match own_flag(subcommand, name) {
                 Some(true) => bail!("{name} must come before the first cargo argument"),
@@ -196,7 +265,15 @@ impl Parsed {
                 None => {}
             }
 
-            let class = Class::from_flag(name)?;
+            let class = Class::from_flag(subcommand, name)?;
+
+            if parsed.cargo_args.is_empty()
+                && matches!(class, Class::Other)
+                && !token.starts_with('-')
+                && is_default_llvm_cov_test(subcommand, token)?
+            {
+                continue;
+            }
 
             if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
                 bail!("{name} does not take a value");
@@ -235,6 +312,7 @@ impl Parsed {
                 self.cargo_args.extend(raw);
             }
             Class::PassValue => self.cargo_args.extend(raw),
+            Class::Dropped => {}
             Class::Other => {
                 self.narrowed |= !token.starts_with('-');
                 self.cargo_args.extend(raw);
@@ -357,26 +435,41 @@ mod tests {
         list.iter().map(|arg| (*arg).to_owned()).collect()
     }
 
+    fn parse_for(subcommand: Subcommand, list: &[&str]) -> anyhow::Result<Parsed> {
+        Parsed::parse(subcommand, &args(list))
+    }
+
     fn parsed(list: &[&str]) -> Parsed {
-        Parsed::parse(Subcommand::Test, &args(list)).expect("arguments are accepted")
+        parse_for(Subcommand::Test, list).expect("arguments are accepted")
+    }
+
+    fn message(subcommand: Subcommand, list: &[&str]) -> String {
+        parse_for(subcommand, list)
+            .expect_err("rejected")
+            .to_string()
     }
 
     #[test]
     fn only_short_flags_that_take_a_value_split_off_an_attached_one() {
         for flag in ["-p", "-F", "-E", "-j"] {
-            assert_eq!(split_flag(&format!("{flag}x")), (flag, Some("x")));
-            assert!(Class::from_flag(flag).unwrap().takes_value());
+            assert_eq!(
+                split_flag(Subcommand::Test, &format!("{flag}x")),
+                (flag, Some("x"))
+            );
+            assert!(
+                Class::from_flag(Subcommand::Test, flag)
+                    .unwrap()
+                    .takes_value()
+            );
         }
 
-        assert_eq!(split_flag("-rx"), ("-rx", None));
-        assert_eq!(split_flag("-Zx"), ("-Z", Some("x")));
-        assert_eq!(split_flag("-p=x"), ("-p", Some("x")));
+        assert_eq!(split_flag(Subcommand::Test, "-rx"), ("-rx", None));
+        assert_eq!(split_flag(Subcommand::Test, "-Zx"), ("-Z", Some("x")));
+        assert_eq!(split_flag(Subcommand::Test, "-p=x"), ("-p", Some("x")));
     }
 
     fn rejection(list: &[&str]) -> String {
-        Parsed::parse(Subcommand::Test, &args(list))
-            .expect_err("rejected")
-            .to_string()
+        message(Subcommand::Test, list)
     }
 
     #[test]
@@ -689,6 +782,190 @@ mod tests {
             result.default_package("a");
 
             assert_eq!(result.cargo_args, before, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn doc_rejects_open_and_drops_no_deps() {
+        assert_eq!(
+            message(Subcommand::Doc, &["--open"]),
+            "--open is not supported: the documentation is written to target/doc"
+        );
+
+        let result = parse_for(Subcommand::Doc, &["--no-deps", "--release", "--workspace"])
+            .expect("accepted");
+
+        assert_eq!(result.cargo_args, ["--workspace"]);
+        assert_eq!(result.profile, "release");
+        assert!(message(Subcommand::Doc, &["--no-deps=x"]).contains("does not take a value"));
+    }
+
+    #[test]
+    fn llvm_cov_rejects_each_report_and_output_flag() {
+        let reports =
+            "the reports are written to target/llvm-cov: lcov.info, html/ and summary.txt";
+        let later = "the reports are made by a later step that does not see it";
+
+        for (flag, reason) in [
+            ("--open", reports),
+            ("--output-path", reports),
+            ("--output-dir", reports),
+            ("--no-report", reports),
+            ("--html", reports),
+            ("--lcov", reports),
+            ("--json", reports),
+            ("--text", reports),
+            ("--cobertura", reports),
+            ("--codecov", reports),
+            ("--summary-only", reports),
+            ("--ignore-filename-regex", later),
+            ("--exclude", later),
+            ("--fail-under-lines", later),
+            ("--fail-under-functions", later),
+            ("--fail-uncovered-lines", later),
+            ("--fail-uncovered-regions", later),
+            ("--no-clean", "the sandbox run always starts clean"),
+            ("--no-run", "the reports need the tests to run"),
+        ] {
+            let expected = format!("{flag} is not supported: {reason}");
+
+            assert_eq!(message(Subcommand::LlvmCov, &[flag]), expected);
+            assert_eq!(
+                message(Subcommand::LlvmCov, &[&format!("{flag}=x")]),
+                expected
+            );
+            assert_eq!(
+                message(Subcommand::LlvmCov, &["--release", flag, "x"]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn llvm_cov_report_flags_pass_after_the_separator() {
+        let result = parse_for(Subcommand::LlvmCov, &["--", "--lcov", "--exclude", "x"])
+            .expect("tool arguments are not scanned");
+
+        assert_eq!(result.cargo_args, ["--", "--lcov", "--exclude", "x"]);
+    }
+
+    #[test]
+    fn llvm_cov_drops_a_leading_test_and_keeps_a_leading_nextest() {
+        let test = parse_for(Subcommand::LlvmCov, &["test", "--workspace"]).expect("accepted");
+        let nextest =
+            parse_for(Subcommand::LlvmCov, &["nextest", "--workspace"]).expect("accepted");
+        let later = parse_for(Subcommand::LlvmCov, &["-p", "x", "test"]).expect("accepted");
+
+        assert_eq!(test.cargo_args, ["--workspace"]);
+        assert_eq!(nextest.cargo_args, ["nextest", "--workspace"]);
+        assert_eq!(later.cargo_args, ["-p", "x", "test"]);
+    }
+
+    #[test]
+    fn llvm_cov_leading_word_ignores_profile_flags() {
+        for list in [
+            &["--release", "test", "--workspace"][..],
+            &["--profile", "x", "test", "--workspace"],
+            &["--profile=x", "test", "--workspace"],
+        ] {
+            let result = parse_for(Subcommand::LlvmCov, list).expect("accepted");
+
+            assert_eq!(result.cargo_args, ["--workspace"], "{list:?}");
+            assert!(!result.narrowed, "{list:?}");
+        }
+
+        let nextest = parse_for(Subcommand::LlvmCov, &["--release", "nextest"]).expect("accepted");
+
+        assert_eq!(nextest.cargo_args, ["nextest"]);
+
+        for word in ["run", "report", "clean", "show-env", "nextest-archive"] {
+            for list in [&["--release", word][..], &["--profile", "x", word]] {
+                let text = message(Subcommand::LlvmCov, list);
+
+                assert!(
+                    text.starts_with(&format!("{word} is not supported")),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn llvm_cov_rejects_the_subcommands_that_run_no_tests() {
+        for word in ["run", "report", "clean", "show-env", "nextest-archive"] {
+            let text = message(Subcommand::LlvmCov, &[word, "--workspace"]);
+
+            assert!(
+                text.starts_with(&format!("{word} is not supported: llvm-cov runs the tests")),
+                "{text}"
+            );
+        }
+
+        assert!(parse_for(Subcommand::LlvmCov, &["-p", "x", "run"]).is_ok());
+        assert!(parse_for(Subcommand::Test, &["test"]).is_ok());
+        assert!(parse_for(Subcommand::Test, &["run"]).is_ok());
+    }
+
+    #[test]
+    fn tarpaulin_rejects_each_report_and_root_flag() {
+        let reports =
+            "the reports are written to target/tarpaulin: cobertura.xml and tarpaulin-report.html";
+
+        for (flag, reason) in [
+            ("--out", reports),
+            ("-o", reports),
+            ("--output-dir", reports),
+            ("--root", "the sandbox sets the root"),
+            ("-r", "the sandbox sets the root"),
+            ("--print-rust-flags", "it prints and exits without a report"),
+            (
+                "--print-rustdoc-flags",
+                "it prints and exits without a report",
+            ),
+            ("--no-run", "the reports need the tests to run"),
+        ] {
+            let expected = format!("{flag} is not supported: {reason}");
+
+            assert_eq!(message(Subcommand::Tarpaulin, &[flag]), expected);
+            assert_eq!(
+                message(Subcommand::Tarpaulin, &[&format!("{flag}=x")]),
+                expected
+            );
+        }
+
+        assert!(parse_for(Subcommand::Test, &["-o"]).is_ok());
+    }
+
+    #[test]
+    fn tarpaulin_config_is_its_own_flag() {
+        let result = parse_for(
+            Subcommand::Tarpaulin,
+            &["--config", "tarpaulin.toml", "--workspace"],
+        )
+        .expect("accepted");
+        let attached = parse_for(Subcommand::Tarpaulin, &["--config=t.toml"]).expect("accepted");
+
+        assert_eq!(
+            result.cargo_args,
+            ["--config", "tarpaulin.toml", "--workspace"]
+        );
+        assert_eq!(attached.cargo_args, ["--config=t.toml"]);
+        assert!(message(Subcommand::Tarpaulin, &["--config"]).contains("needs a value"));
+        assert!(message(Subcommand::LlvmCov, &["--config", "x"]).contains("not supported"));
+    }
+
+    #[test]
+    fn the_new_subcommands_extract_the_profile_and_select_the_member() {
+        for subcommand in [Subcommand::Doc, Subcommand::LlvmCov, Subcommand::Tarpaulin] {
+            let mut release = parse_for(subcommand, &["--release"]).expect("accepted");
+            let named = parse_for(subcommand, &["--profile", "ci"]).expect("accepted");
+
+            release.default_package("a");
+
+            assert_eq!(release.profile, "release");
+            assert_eq!(release.cargo_args, ["-p", "a"]);
+            assert_eq!(named.profile, "ci");
+            assert!(named.cargo_args.is_empty());
         }
     }
 }

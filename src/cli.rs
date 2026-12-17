@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Command, CommandFactory, Parser};
 
-use crate::request::Subcommand;
+use crate::request::{LLVM_COV_REPORTS, Subcommand, TARPAULIN_REPORTS};
 
-/// Runs cargo test, build and clippy through crane in the Nix sandbox.
+/// Runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox.
 #[derive(Parser, Debug)]
 #[command(name = "crane-cargo", version, about)]
 pub(crate) struct Cli {
@@ -23,16 +23,13 @@ pub(crate) struct OwnFlags {
     pub(crate) add_untracked: bool,
 }
 
-/// The flags every call subcommand takes and the arguments for cargo. A
+/// The flag every call subcommand takes and the arguments for cargo. A
 /// positional with `allow_hyphen_values` takes precedence over the flags after
 /// it, so an own flag behind the first cargo argument lands in `args` and
 /// `cargo_args` rejects it. Clap consumes a first `--`, so what follows the
 /// separator is a field of its own and `split` puts the separator back.
 #[derive(clap::Args, Debug)]
 pub(crate) struct CallArgs {
-    /// Inherit the compiled workspace of this revision
-    #[arg(long, value_name = "rev", overrides_with = "base")]
-    base: Option<String>,
     /// Run git add -N on untracked source files instead of refusing
     #[arg(long, overrides_with = "add_untracked")]
     add_untracked: bool,
@@ -48,7 +45,6 @@ impl CallArgs {
     fn split(self) -> (OwnFlags, Vec<String>) {
         let separator = (!self.rest.is_empty()).then(|| "--".to_owned());
         let own = OwnFlags {
-            base: self.base,
             add_untracked: self.add_untracked,
             ..OwnFlags::default()
         };
@@ -58,11 +54,35 @@ impl CallArgs {
     }
 }
 
+/// The arguments of a subcommand that can inherit a base.
+#[derive(clap::Args, Debug)]
+pub(crate) struct BasedArgs {
+    /// Inherit the compiled workspace of this revision
+    #[arg(long, value_name = "rev", overrides_with = "base")]
+    base: Option<String>,
+    #[command(flatten)]
+    call: CallArgs,
+}
+
+impl BasedArgs {
+    fn split(self) -> (OwnFlags, Vec<String>) {
+        let (own, tail) = self.call.split();
+
+        (
+            OwnFlags {
+                base: self.base,
+                ..own
+            },
+            tail,
+        )
+    }
+}
+
 /// The arguments of `crane-cargo test`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct TestArgs {
     #[command(flatten)]
-    call: CallArgs,
+    based: BasedArgs,
     /// Run only the tests of packages changed since --base, or HEAD
     #[arg(long, overrides_with = "changed")]
     changed: bool,
@@ -75,7 +95,7 @@ pub(crate) struct TestArgs {
 #[derive(clap::Args, Debug)]
 pub(crate) struct ClippyArgs {
     #[command(flatten)]
-    call: CallArgs,
+    based: BasedArgs,
     /// Run again although the result is cached
     #[arg(long, overrides_with = "rerun")]
     rerun: bool,
@@ -89,10 +109,27 @@ pub(crate) enum Invocation {
     Test(TestArgs),
     /// Build through crane and copy the binaries into the target directory.
     #[command(after_help = "Every other argument goes to cargo build.")]
-    Build(CallArgs),
+    Build(BasedArgs),
     /// Run cargo clippy through crane.
     #[command(after_help = "Every other argument goes to cargo clippy.")]
     Clippy(ClippyArgs),
+    /// Build the documentation through crane and copy it into the target directory.
+    #[command(
+        after_help = "Every other argument goes to cargo doc. Dependencies are never documented.\n\
+                      The documentation is written to <target>/doc."
+    )]
+    Doc(CallArgs),
+    /// Run cargo llvm-cov through crane and copy the reports into the target directory.
+    #[command(
+        name = "llvm-cov",
+        after_help = format!("Every other argument goes to cargo llvm-cov; a leading nextest runs the tests with cargo nextest.\nThe reports are written to <target>/{LLVM_COV_REPORTS}.")
+    )]
+    LlvmCov(CallArgs),
+    /// Run cargo tarpaulin through crane and copy the reports into the target directory.
+    #[command(
+        after_help = format!("Every other argument goes to cargo tarpaulin. It runs on x86_64-linux only.\nThe reports are written to <target>/{TARPAULIN_REPORTS}.")
+    )]
+    Tarpaulin(CallArgs),
     /// Run a step of the guard inside the sandbox.
     #[command(hide = true, subcommand)]
     Guard(GuardStep),
@@ -102,13 +139,20 @@ impl Invocation {
     /// The subcommand of a call with its own flags and the arguments for
     /// cargo, with their `--` separator; a guard step comes back unchanged.
     pub(crate) fn split(self) -> Result<(Subcommand, OwnFlags, Vec<String>), GuardStep> {
-        let (subcommand, call, changed, rerun) = match self {
-            Self::Test(args) => (Subcommand::Test, args.call, args.changed, args.rerun),
-            Self::Build(call) => (Subcommand::Build, call, false, false),
-            Self::Clippy(args) => (Subcommand::Clippy, args.call, false, args.rerun),
+        let (subcommand, (own, tail), changed, rerun) = match self {
+            Self::Test(args) => (
+                Subcommand::Test,
+                args.based.split(),
+                args.changed,
+                args.rerun,
+            ),
+            Self::Build(args) => (Subcommand::Build, args.split(), false, false),
+            Self::Clippy(args) => (Subcommand::Clippy, args.based.split(), false, args.rerun),
+            Self::Doc(call) => (Subcommand::Doc, call.split(), false, false),
+            Self::LlvmCov(call) => (Subcommand::LlvmCov, call.split(), false, false),
+            Self::Tarpaulin(call) => (Subcommand::Tarpaulin, call.split(), false, false),
             Self::Guard(step) => return Err(step),
         };
-        let (own, tail) = call.split();
         let own = OwnFlags {
             changed,
             rerun,
@@ -300,6 +344,18 @@ mod tests {
                 "clippy does not take --changed",
             ),
             (
+                &["crane-cargo", "doc", "--base", "x"],
+                "doc does not take --base",
+            ),
+            (
+                &["crane-cargo", "llvm-cov", "--rerun"],
+                "llvm-cov does not take --rerun",
+            ),
+            (
+                &["crane-cargo", "tarpaulin", "--changed"],
+                "tarpaulin does not take --changed",
+            ),
+            (
                 &["crane-cargo", "build", "-p", "x", "--changed"],
                 "build does not take --changed",
             ),
@@ -349,6 +405,9 @@ mod tests {
                 Subcommand::Clippy,
                 &["--base", "--rerun", "--add-untracked"],
             ),
+            (Subcommand::Doc, &["--add-untracked"]),
+            (Subcommand::LlvmCov, &["--add-untracked"]),
+            (Subcommand::Tarpaulin, &["--add-untracked"]),
         ] {
             let help = error(&["crane-cargo", subcommand.name(), "--help"]);
 

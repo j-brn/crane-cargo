@@ -97,7 +97,113 @@ let
     assert lib.assertMsg (fails
       (builtins.head (defaultWorkspace.plan (request // { profile = "../x"; })).runs).drvPath
     ) "an unsafe profile is accepted";
+    assert lib.assertMsg (fails
+      (defaultWorkspace.plan (request // { subcommand = "bench"; })).runs
+    ) "an unknown subcommand is accepted";
     pkgs.runCommand "plan-assertions" { } ''touch "$out"'';
+
+  # The optional checks with the advisory database the audit check needs.
+  emptyAdvisoryDb = pkgs.runCommand "empty-advisory-db" { } ''mkdir -p "$out/crates"'';
+  optional = (workspaceWith { advisory-db = emptyAdvisoryDb; }).optionalChecks;
+  onX86 = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+
+  runOf =
+    workspace: extra:
+    let
+      planned = workspace.plan (request // extra);
+    in
+    planned // { run = builtins.head planned.runs; };
+  leaf = [
+    "-p"
+    "leaf"
+  ];
+  docLeaf = runOf extraArgs {
+    subcommand = "doc";
+    cargoArgs = leaf;
+  };
+  docDefaults = runOf (workspaceWith { defaultArgs.doc = leaf; }) {
+    subcommand = "doc";
+  };
+  llvmCovLeaf = runOf defaultWorkspace {
+    subcommand = "llvm-cov";
+    cargoArgs = leaf;
+  };
+  llvmCovNextest = runOf defaultWorkspace {
+    subcommand = "llvm-cov";
+    cargoArgs = [ "nextest" ] ++ leaf;
+  };
+  docNoDeps = runOf defaultWorkspace {
+    subcommand = "doc";
+    cargoArgs = [ "--no-deps" ] ++ leaf;
+  };
+  llvmCovBareNextest = runOf defaultWorkspace {
+    subcommand = "llvm-cov";
+    cargoArgs = [ "nextest" ];
+  };
+  tarpaulinLeaf = runOf defaultWorkspace {
+    subcommand = "tarpaulin";
+    cargoArgs = leaf;
+  };
+  otherSystem = if onX86 then "aarch64-linux" else pkgs.stdenv.hostPlatform.system;
+  offX86 = self.lib.mkRustWorkspace (fixture.lib.workspaceArgs nixpkgs.legacyPackages.${otherSystem});
+  extraPostBuild = workspaceWith { overrides.llvmCov.postBuild = "echo after-reports"; };
+  hasInput =
+    package: drv: lib.elem package.drvPath (map (input: input.drvPath or "") drv.nativeBuildInputs);
+
+  optionalAssertions =
+    assert lib.assertMsg (
+      has "cargoWithProfile doc --locked --features x --no-deps -p leaf" (commandOf docLeaf.run)
+      && docLeaf.artifacts.drvPath == extraArgs.checks.deps.drvPath
+    ) "a doc run does not get its arguments or the dependency base";
+    assert lib.assertMsg (has "--no-deps -p leaf" (
+      commandOf docDefaults.run
+    )) "defaultArgs.doc drops --no-deps";
+    assert lib.assertMsg (
+      has "doc --locked --no-deps -p leaf" (commandOf docNoDeps.run)
+      && !(has "--no-deps --no-deps" (commandOf docNoDeps.run))
+    ) "a --no-deps in the doc arguments is passed twice";
+    assert lib.assertMsg (
+      has ''llvm-cov "test" --locked --no-report -p leaf'' (commandOf llvmCovLeaf.run)
+      && !(hasInput pkgs.cargo-nextest llvmCovLeaf.run)
+    ) "an llvm-cov run does not get its arguments";
+    assert lib.assertMsg (
+      has ''llvm-cov "nextest" --locked --no-report -p leaf'' (commandOf llvmCovNextest.run)
+      && hasInput pkgs.cargo-nextest llvmCovNextest.run
+    ) "a leading nextest does not select cargo llvm-cov nextest";
+    assert lib.assertMsg (has ''llvm-cov "nextest" --locked --no-report --workspace'' (
+      commandOf llvmCovBareNextest.run
+    )) "a bare nextest gets no default arguments";
+    assert lib.assertMsg (
+      !onX86
+      ||
+        has "tarpaulin --locked --skip-clean --out xml --out html --output-dir $out -p leaf" (
+          commandOf tarpaulinLeaf.run
+        )
+        && !tarpaulinLeaf.run.doInstallCargoArtifacts
+        && tarpaulinLeaf.run.cargoArtifacts == null
+    ) "a tarpaulin run does not get its arguments or inherits artifacts";
+    assert lib.assertMsg (
+      llvmCovLeaf.artifacts == null
+      && tarpaulinLeaf.artifacts == null
+      && llvmCovLeaf.run.cargoArtifacts == null
+    ) "a coverage run inherits artifacts";
+    assert lib.assertMsg (fails
+      (runOf defaultWorkspace {
+        subcommand = "llvm-cov";
+        profile = "test";
+        cargoArgs = [ "nextest" ];
+      }).run.drvPath
+    ) "llvm-cov nextest accepts a profile that nextest misreads";
+    assert lib.assertMsg (
+      has "llvm-cov report --lcov" extraPostBuild.optionalChecks.llvmCov.postBuild
+      && has "echo after-reports" extraPostBuild.optionalChecks.llvmCov.postBuild
+    ) "overrides.llvmCov.postBuild keeps the reports and adds its own text";
+    assert lib.assertMsg (fails defaultWorkspace.optionalChecks.audit.drvPath)
+      "the audit check evaluates without an advisory database";
+    assert lib.assertMsg (
+      fails offX86.optionalChecks.tarpaulin.drvPath == (otherSystem != "x86_64-linux")
+    ) "tarpaulin is offered off x86_64-linux";
+    pkgs.runCommand "optional-assertions" { } ''touch "$out"'';
 
   # Runs on a workspace base built from the unedited fixture, over a copy of the
   # fixture with a shell edit applied in its workspace directory.
@@ -402,6 +508,24 @@ lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
   '';
   plan-assertions = assertions;
   base-assertions = baseAssertions;
+  optional-assertions = optionalAssertions;
+
+  fixture-audit = optional.audit;
+  fixture-deny = optional.deny;
+  fixture-taploFmt = optional.taploFmt;
+  optional-outputs = pkgs.runCommand "optional-outputs" { } ''
+    test -f ${optional.doc}/share/doc/leaf/index.html
+    for coverage in ${optional.llvmCov} ${llvmCovNextest.run}; do
+      test -f "$coverage/lcov.info" && test -f "$coverage/html/index.html"
+      grep -q TOTAL "$coverage/summary.txt"
+    done
+    ${lib.optionalString onX86 ''
+      test -f ${optional.tarpaulin}/cobertura.xml
+      test -f ${optional.tarpaulin}/tarpaulin-report.html
+      test ! -e ${optional.tarpaulin}/target.tar.zst
+    ''}
+    touch "$out"
+  '';
 
   guard-doctest = passes "doctest" (builtins.elemAt (doctestRuns "doctest" incrementTwo) 1);
   guard-doctest-fails = failsWith "doctest-fails" (builtins.elemAt (doctestRuns "doctest-fails" (

@@ -1,5 +1,5 @@
 {
-  description = "Runs cargo test, build and clippy through crane in the Nix sandbox";
+  description = "Runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

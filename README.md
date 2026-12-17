@@ -1,6 +1,6 @@
 # crane-cargo
 
-crane-cargo is a Nix library on top of [crane](https://github.com/ipetkov/crane) and a command for the dev shell. A project flake calls `mkRustWorkspace` once and gets its checks. The command `crane-cargo` stands in for `cargo test`, `build` and `clippy`: it takes the same arguments and puts binaries where cargo would, but the work runs through crane in the Nix sandbox. Compiled crates live in the store, so worktrees of one project share them instead of each filling its own `target/`.
+crane-cargo is a Nix library on top of [crane](https://github.com/ipetkov/crane) and a command for the dev shell. A project flake calls `mkRustWorkspace` once and gets its checks. The command `crane-cargo` stands in for `cargo test`, `build`, `clippy`, `doc`, `llvm-cov` and `tarpaulin`: it takes the same arguments and puts binaries, documentation and coverage reports where cargo would, but the work runs through crane in the Nix sandbox. Compiled crates live in the store, so worktrees of one project share them instead of each filling its own `target/`.
 
 The library takes the caller's `craneLib`, so it works with fenix, rust-overlay or the rustc from nixpkgs.
 
@@ -47,7 +47,8 @@ Arguments of `mkRustWorkspace`:
 | `testSrc` | The source of the test runs; defaults to `src`. |
 | `sourceRoot` | Where the root of `src` lies in the repository; defaults to the repository root. |
 | `commonArgs` | Crane attributes for every builder. Its `cargoExtraArgs` follows `--locked`. |
-| `checkArgs` | Crane attributes for the test runs only. |
+| `checkArgs` | Crane attributes for the test and coverage runs only. |
+| `advisory-db` | The RustSec advisory database, read by the `audit` check. |
 | `defaultArgs` | Per check, the cargo arguments used when a call gives none. |
 | `overrides` | Per check, other crane attributes, merged last. They cannot set argument attributes. |
 | `checkProfile` | The cargo profile of the checks; defaults to `"dev"`. `package` always builds in release. |
@@ -55,6 +56,12 @@ Arguments of `mkRustWorkspace`:
 The result:
 
 - `checks`: `deps`, `package`, `clippy`, `fmt`, `testBuild`, `nextest`, `doctest`. Expose the ones you want. `doctest` fails in a workspace without a library target.
+- `optionalChecks`: `doc`, `llvmCov`, `tarpaulin`, `audit`, `deny`, `taploFmt`. Merge the ones you want into your checks:
+
+  ```nix
+  checks = ws.checks // { inherit (ws.optionalChecks) doc audit deny; };
+  ```
+
 - `plan` and `bases`: functions the command evaluates.
 - `cli`: the `crane-cargo` binary.
 
@@ -64,6 +71,9 @@ The result:
 crane-cargo test   [--base <rev>] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
 crane-cargo clippy [--base <rev>] [--rerun] [--add-untracked] [cargo clippy args]
 crane-cargo build  [--base <rev>] [--add-untracked] [cargo build args]
+crane-cargo doc       [--add-untracked] [cargo doc args]
+crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
+crane-cargo tarpaulin [--add-untracked] [cargo tarpaulin args]
 ```
 
 The flags of the command itself go before the first cargo argument:
@@ -79,8 +89,30 @@ What each subcommand leaves behind:
 
 - `test` and `clippy` cache a pass in the store. A repeated call prints `cached pass`.
 - `build` copies executables and `cdylib` and `staticlib` files into `<target directory>/<profile directory>/`.
+- `doc` replaces `<target directory>/doc`. It always passes `--no-deps`.
+- `llvm-cov` replaces `<target directory>/llvm-cov` with `lcov.info`, `html/` and `summary.txt`, and prints the summary. A leading `nextest` runs the tests with cargo-nextest.
+- `tarpaulin` replaces `<target directory>/tarpaulin` with `cobertura.xml` and `tarpaulin-report.html`. It runs on x86_64-linux only.
 
 `crane-cargo <subcommand> --help` lists the flags.
+
+## Coverage tools
+
+cargo-llvm-cov needs `llvm-cov` and `llvm-profdata`. With rust-overlay, add the `llvm-tools` component:
+
+```nix
+craneLib = (crane.mkLib pkgs).overrideToolchain (
+  p: p.rust-bin.stable.latest.minimal.override { extensions = [ "llvm-tools" ]; }
+);
+```
+
+With the rustc from nixpkgs, point the tool at the LLVM that built it:
+
+```nix
+overrides.llvmCov = {
+  LLVM_COV = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-cov";
+  LLVM_PROFDATA = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-profdata";
+};
+```
 
 ## Bases and the guard
 
@@ -93,9 +125,12 @@ A base must come from a revision you trust.
 ## Differences from native cargo
 
 - Call-time arguments replace a check's defaults, so `crane-cargo clippy -p x` does not carry the `-- -D warnings` of the default clippy check.
-- Rejected: `--locked` (always on), `--message-format`, `--cargo-profile`, `--target-dir`, `--manifest-path`, `--config`, `--target` and `-Z`.
+- Rejected: `--locked` (always on), `--message-format`, `--cargo-profile`, `--target-dir`, `--manifest-path`, `--config`, `--target`, `-Z`, and the flags that choose a report format or location for `llvm-cov` and `tarpaulin`.
 - The sandbox sees only `src` and `testSrc`: no network, no home directory, no caller environment.
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
+- `doc` never documents dependencies.
+- `llvm-cov` and `tarpaulin` compile the dependencies on every new run. `lcov.info` and `cobertura.xml` hold sandbox paths such as `/build/source/...`.
+- `llvm-cov nextest` runs in the dev and release profiles only.
 - `--changed` on a clean tree is an error.
 
 ## Tests

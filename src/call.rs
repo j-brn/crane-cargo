@@ -1,16 +1,17 @@
-//! The sequence shared by test, build and clippy.
+//! The sequence of one call: plan, build and what follows the runs.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::binaries;
 use crate::cargo_args::Parsed;
 use crate::cli::OwnFlags;
 use crate::filter::Changed;
+use crate::install;
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
-use crate::request::{Base, Request, Subcommand};
+use crate::request::{AfterRun, Base, Request, Subcommand};
 use crate::working_tree::{self, WorkingTree};
 use crate::workspace::Workspace;
 
@@ -126,7 +127,14 @@ impl Call {
                 notes.push(format!("doctests skipped: {reason}"));
                 None
             }
-            (Subcommand::Build | Subcommand::Clippy, _) => None,
+            (
+                Subcommand::Build
+                | Subcommand::Clippy
+                | Subcommand::Doc
+                | Subcommand::LlvmCov
+                | Subcommand::Tarpaulin,
+                _,
+            ) => None,
         };
         let mut request = Request {
             subcommand: self.subcommand,
@@ -177,14 +185,22 @@ impl Call {
     }
 
     fn execute(&self, plan: &Plan) -> Result<()> {
-        let link = self.artifacts_link()?;
-        let artifacts = std::slice::from_ref(&plan.artifacts);
-        nix::build(artifacts, Mode::Build, &OutLink::Root(link))?;
+        if let Some(artifacts) = &plan.artifacts {
+            let link = self.artifacts_link()?;
 
-        if self.subcommand.reports_cached_pass() {
-            self.run_cached(plan)
-        } else {
-            self.install_binaries(plan)
+            nix::build(
+                std::slice::from_ref(artifacts),
+                Mode::Build,
+                &OutLink::Root(link),
+            )?;
+        }
+
+        match self.subcommand.after_run() {
+            AfterRun::CachedPass => self.run_cached(plan),
+            AfterRun::Binaries => self.install_binaries(plan),
+            AfterRun::Directory { from, to, print } => {
+                self.install_directory(plan, from, to, print)
+            }
         }
     }
 
@@ -227,8 +243,41 @@ impl Call {
         let destination = target.join(&plan.profile_dir);
 
         for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
-            for installed in binaries::install(&output, &destination, target)? {
+            for installed in install::files(&output, &destination, target)? {
                 println!("installed {}", printable(&installed.display().to_string()));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn install_directory(
+        &self,
+        plan: &Plan,
+        from: Option<&str>,
+        to: &str,
+        print: Option<&str>,
+    ) -> Result<()> {
+        let target = &self.workspace.target_directory;
+        let outputs = nix::build(&plan.runs, Mode::Build, &OutLink::None)?;
+        let [output] = outputs.as_slice() else {
+            bail!("the plan has {} runs, expected one", outputs.len());
+        };
+        let installed = install::directory(
+            &from.map_or_else(|| output.clone(), |from| output.join(from)),
+            &target.join(to),
+            target,
+        )?;
+
+        println!("installed {}", printable(&installed.display().to_string()));
+
+        if let Some(file) = print {
+            let summary = installed.join(file);
+            let text = fs::read_to_string(&summary)
+                .with_context(|| format!("cannot read {}", summary.display()))?;
+
+            for line in text.lines() {
+                println!("{}", printable(line));
             }
         }
 

@@ -73,14 +73,16 @@ fn runs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Derivation>, D
         .collect()
 }
 
-fn artifacts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Derivation, D::Error> {
-    let text = String::deserialize(deserializer)?;
-
-    Derivation::try_from(text.clone()).map_err(|_| {
-        D::Error::custom(format!(
-            "plan field artifacts is not a derivation path: {text:?}"
-        ))
-    })
+fn artifacts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Derivation>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| {
+            Derivation::try_from(text.clone()).map_err(|_| {
+                D::Error::custom(format!(
+                    "plan field artifacts is not a derivation path: {text:?}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// What `plan` answers for a request.
@@ -90,7 +92,7 @@ pub(crate) struct Plan {
     #[serde(deserialize_with = "runs")]
     pub(crate) runs: Vec<Derivation>,
     #[serde(deserialize_with = "artifacts")]
-    pub(crate) artifacts: Derivation,
+    pub(crate) artifacts: Option<Derivation>,
     pub(crate) notes: Vec<String>,
     pub(crate) profile_dir: String,
     pub(crate) source_entries: Vec<PathBuf>,
@@ -165,7 +167,8 @@ fn request_expression(request: &Request) -> String {
 fn apply_expression(request: &Request) -> String {
     format!(
         "plan: let p = plan ({}); in {{ runs = map (r: r.drvPath) p.runs; \
-         artifacts = p.artifacts.drvPath; inherit (p) notes profileDir sourceEntries; }}",
+         artifacts = if p.artifacts == null then null else p.artifacts.drvPath; \
+         inherit (p) notes profileDir sourceEntries; }}",
         request_expression(request)
     )
 }
@@ -258,7 +261,10 @@ mod tests {
     fn plan() -> Plan {
         Plan {
             runs: vec![derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)))],
-            artifacts: derivation(&format!("/nix/store/{}-y-1.0.drv", "0".repeat(32))),
+            artifacts: Some(derivation(&format!(
+                "/nix/store/{}-y-1.0.drv",
+                "0".repeat(32)
+            ))),
             notes: Vec::new(),
             profile_dir: "debug".into(),
             source_entries: vec!["src".into(), "Cargo.toml".into()],
@@ -296,7 +302,7 @@ mod tests {
 
         assert!(expression.starts_with("plan: let p = plan (builtins.fromJSON \""));
         assert!(expression.contains("map (r: r.drvPath) p.runs"));
-        assert!(expression.contains("artifacts = p.artifacts.drvPath"));
+        assert!(expression.contains("if p.artifacts == null then null else p.artifacts.drvPath"));
     }
 
     #[test]
@@ -337,6 +343,21 @@ mod tests {
     #[test]
     fn a_good_plan_validates() {
         plan().validate().expect("valid");
+    }
+
+    #[test]
+    fn a_plan_may_have_no_artifacts() {
+        let plan: Plan = serde_json::from_value(json!({
+            "runs": [],
+            "artifacts": null,
+            "notes": [],
+            "profileDir": "debug",
+            "sourceEntries": [],
+        }))
+        .expect("a null artifacts field is accepted");
+
+        assert_eq!(plan.artifacts, None);
+        plan.validate().expect("valid");
     }
 
     #[test]
