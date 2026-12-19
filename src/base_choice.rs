@@ -9,7 +9,7 @@ use anyhow::{Error, Result};
 
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
 use crate::recorded_base::BaseFiles;
-use crate::request::Base;
+use crate::request::{Base, Subcommand};
 use crate::working_tree::{Commit, WorkingTree};
 
 /// The plan a call runs and what it keeps as its recorded base.
@@ -229,7 +229,8 @@ fn first_accepted(
     Err(reason)
 }
 
-fn base_at(url: &str, revision: &Commit) -> Base {
+/// The base of `revision` at the flake `url`.
+pub(crate) fn base_at(url: &str, revision: &Commit) -> Base {
     Base {
         flake: nix::flake_reference(url, revision.as_str()),
         revision: revision.clone(),
@@ -290,7 +291,8 @@ impl Chosen {
     }
 
     /// Builds the plan's artifacts and keeps its base. A base the call records
-    /// is linked as the recorded base, other artifacts at `artifacts_link`.
+    /// is linked as the recorded base, other artifacts at
+    /// `<directory>/<subcommand>-<profile>-artifacts`.
     /// When an automatic base fails to build, the call goes on with the plan
     /// `evaluate` gives without a base.
     ///
@@ -299,7 +301,9 @@ impl Chosen {
     /// Fails when the artifacts the call goes on with cannot be built.
     pub(crate) fn build_artifacts(
         self,
-        artifacts_link: &Path,
+        directory: &Path,
+        subcommand: Subcommand,
+        profile: &str,
         evaluate: impl FnOnce(Option<&Base>) -> Result<Plan>,
     ) -> Result<Self> {
         let chosen = match (&self.keep, &self.plan.artifacts) {
@@ -334,7 +338,9 @@ impl Chosen {
         };
 
         if let Some(artifacts) = &chosen.plan.artifacts {
-            build(artifacts, artifacts_link)?;
+            let name = format!("{}-{profile}-artifacts", subcommand.name());
+
+            build(artifacts, &directory.join(name))?;
         }
 
         chosen.keep_tree_base();

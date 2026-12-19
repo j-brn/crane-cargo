@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
@@ -75,9 +75,8 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
 
 fn resolve_base(tree: &WorkingTree, revision: &str) -> Result<Base> {
     let revision = tree.resolve(revision)?;
-    let flake = nix::flake_reference(&nix::resolved_url()?, revision.as_str());
 
-    Ok(Base { flake, revision })
+    Ok(base_choice::base_at(&nix::resolved_url()?, &revision))
 }
 
 fn changed_revision(base: &BaseFlag<Base>) -> &str {
@@ -219,8 +218,12 @@ impl Call {
     }
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<()> {
-        let chosen =
-            chosen.build_artifacts(&self.artifacts_link()?, |base| self.evaluate(request, base))?;
+        let chosen = chosen.build_artifacts(
+            &self.tree.crane_cargo_dir()?,
+            self.subcommand,
+            &self.parsed.profile,
+            |base| self.evaluate(request, base),
+        )?;
         let plan = &chosen.plan;
 
         match AfterRun::of(self.subcommand) {
@@ -234,16 +237,6 @@ impl Call {
         chosen.keep_tree_base();
 
         Ok(())
-    }
-
-    fn artifacts_link(&self) -> Result<PathBuf> {
-        let name = format!(
-            "{}-{}-artifacts",
-            self.subcommand.name(),
-            self.parsed.profile
-        );
-
-        Ok(self.tree.crane_cargo_dir()?.join(name))
     }
 
     fn run_cached(&self, plan: &Plan) -> Result<()> {

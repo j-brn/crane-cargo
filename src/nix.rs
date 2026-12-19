@@ -16,6 +16,17 @@ use crate::request::{self, Request};
 #[serde(try_from = "String")]
 pub(crate) struct Derivation(String);
 
+#[cfg(test)]
+impl Derivation {
+    /// A derivation named `name` whose hash repeats `digit`.
+    pub(crate) fn repeating(digit: char, name: &str) -> Self {
+        Self(format!(
+            "/nix/store/{}-{name}.drv",
+            digit.to_string().repeat(32)
+        ))
+    }
+}
+
 impl Derivation {
     fn installable(&self) -> String {
         format!("{}^*", self.0)
@@ -351,17 +362,10 @@ mod tests {
         }
     }
 
-    fn derivation(text: &str) -> Derivation {
-        Derivation::try_from(text.to_owned()).expect("a derivation path")
-    }
-
     fn plan() -> Plan {
         Plan {
-            runs: vec![derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)))],
-            artifacts: Some(derivation(&format!(
-                "/nix/store/{}-y-1.0.drv",
-                "0".repeat(32)
-            ))),
+            runs: vec![Derivation::repeating('a', "x")],
+            artifacts: Some(Derivation::repeating('0', "y-1.0")),
             notes: Vec::new(),
             profile_dir: "debug".into(),
             source_entries: vec!["src".into(), "Cargo.toml".into()],
@@ -420,7 +424,7 @@ mod tests {
     #[test]
     fn installable_selects_every_output() {
         assert_eq!(
-            derivation(&format!("/nix/store/{}-a.drv", "a".repeat(32))).installable(),
+            Derivation::repeating('a', "a").installable(),
             format!("/nix/store/{}-a.drv^*", "a".repeat(32))
         );
     }
@@ -429,8 +433,8 @@ mod tests {
     fn a_held_lock_blocks_a_second_one_until_it_is_dropped() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let directories = [directory.path().to_owned()];
-        let run = derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)));
-        let other = derivation(&format!("/nix/store/{}-y.drv", "b".repeat(32)));
+        let run = Derivation::repeating('a', "x");
+        let other = Derivation::repeating('b', "y");
         let path = directory
             .path()
             .join(format!("{}-x.drv.lock", "a".repeat(32)));
@@ -456,7 +460,7 @@ mod tests {
 
         let unusable = file.join("crane-cargo");
         let usable = directory.path().join("crane-cargo");
-        let run = derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)));
+        let run = Derivation::repeating('a', "x");
 
         let held = lock_in(slice::from_ref(&run), &[unusable.clone(), usable.clone()])
             .expect("the second directory");

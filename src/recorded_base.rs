@@ -177,11 +177,7 @@ mod tests {
     use crate::working_tree::Commit;
 
     fn derivation() -> Derivation {
-        Derivation::try_from(format!(
-            "/nix/store/{}-x-test-build-0.1.0.drv",
-            "a".repeat(32)
-        ))
-        .expect("a derivation path")
+        Derivation::repeating('a', "x-test-build-0.1.0")
     }
 
     fn files() -> (tempfile::TempDir, BaseFiles) {
