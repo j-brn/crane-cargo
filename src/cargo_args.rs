@@ -108,7 +108,6 @@ impl Class {
 }
 
 fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
-    const LLVM_COV_LATER: &str = "the reports are made by a later step that does not see it";
     const NEEDS_TESTS: &str = "the reports need the tests to run";
 
     let reason = match (subcommand, name) {
@@ -122,12 +121,6 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
                 "the reports are written to target/{}",
                 llvm_cov_reports()
             ));
-        }
-        (Subcommand::LlvmCov, "--ignore-filename-regex" | "--exclude") => LLVM_COV_LATER,
-        (Subcommand::LlvmCov, flag)
-            if flag.starts_with("--fail-under-") || flag.starts_with("--fail-uncovered-") =>
-        {
-            LLVM_COV_LATER
         }
         (Subcommand::LlvmCov, "--no-clean") => "the sandbox run always starts clean",
         (Subcommand::LlvmCov | Subcommand::Tarpaulin, "--no-run") => NEEDS_TESTS,
@@ -484,6 +477,69 @@ mod tests {
     }
 
     #[test]
+    fn an_own_flag_after_the_first_cargo_argument_is_rejected() {
+        assert_eq!(
+            rejection(&["-p", "x", "--rerun"]),
+            "--rerun must come before the first cargo argument"
+        );
+        assert_eq!(
+            message(Subcommand::Build, &["-p", "x", "--base=HEAD"]),
+            "--base must come before the first cargo argument"
+        );
+    }
+
+    #[test]
+    fn flags_a_subcommand_lacks_are_rejected_at_any_position() {
+        for (subcommand, list, text) in [
+            (
+                Subcommand::Build,
+                &["--changed"][..],
+                "build does not take --changed",
+            ),
+            (
+                Subcommand::Build,
+                &["--rerun"],
+                "build does not take --rerun",
+            ),
+            (
+                Subcommand::Clippy,
+                &["--changed"],
+                "clippy does not take --changed",
+            ),
+            (
+                Subcommand::Doc,
+                &["--base", "x"],
+                "doc does not take --base",
+            ),
+            (
+                Subcommand::LlvmCov,
+                &["--rerun"],
+                "llvm-cov does not take --rerun",
+            ),
+            (
+                Subcommand::Tarpaulin,
+                &["--changed"],
+                "tarpaulin does not take --changed",
+            ),
+            (
+                Subcommand::Build,
+                &["-p", "x", "--changed"],
+                "build does not take --changed",
+            ),
+        ] {
+            assert_eq!(message(subcommand, list), text, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn own_flags_after_the_separator_pass_through_for_build() {
+        let result = parse_for(Subcommand::Build, &["--", "--rerun", "--base", "x"])
+            .expect("tool arguments are not scanned");
+
+        assert_eq!(result.cargo_args, ["--", "--rerun", "--base", "x"]);
+    }
+
+    #[test]
     fn own_flags_after_the_separator_belong_to_the_tool() {
         let result = parsed(&["-p", "x", "--", "--rerun", "-D", "warnings"]);
 
@@ -798,7 +854,6 @@ mod tests {
     fn llvm_cov_rejects_each_report_and_output_flag() {
         let reports =
             "the reports are written to target/llvm-cov: lcov.info, html/ and summary.txt";
-        let later = "the reports are made by a later step that does not see it";
 
         for (flag, reason) in [
             ("--open", reports),
@@ -812,12 +867,6 @@ mod tests {
             ("--cobertura", reports),
             ("--codecov", reports),
             ("--summary-only", reports),
-            ("--ignore-filename-regex", later),
-            ("--exclude", later),
-            ("--fail-under-lines", later),
-            ("--fail-under-functions", later),
-            ("--fail-uncovered-lines", later),
-            ("--fail-uncovered-regions", later),
             ("--no-clean", "the sandbox run always starts clean"),
             ("--no-run", "the reports need the tests to run"),
         ] {
@@ -832,6 +881,36 @@ mod tests {
                 message(Subcommand::LlvmCov, &["--release", flag, "x"]),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn llvm_cov_passes_the_flags_the_reports_read() {
+        for list in [
+            &["--ignore-filename-regex", "gen"][..],
+            &["--ignore-filename-regex=gen"],
+            &["--workspace", "--exclude", "app"],
+            &["--workspace", "--exclude=app"],
+            &["--fail-under-lines", "80"],
+            &["--fail-under-functions=80"],
+            &["--fail-uncovered-lines", "3"],
+            &["--fail-uncovered-regions=3"],
+            &["--exclude-from-report", "app"],
+            &[
+                "--show-missing-lines",
+                "--include-build-script",
+                "--skip-functions",
+            ],
+            &[
+                "--show-instantiations",
+                "--no-default-ignore-filename-regex",
+            ],
+            &["--failure-mode", "all"],
+            &["--remap-path-prefix"],
+        ] {
+            let result = parse_for(Subcommand::LlvmCov, list).expect("accepted");
+
+            assert_eq!(result.cargo_args, list, "{list:?} is not passed on");
         }
     }
 

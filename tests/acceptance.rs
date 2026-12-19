@@ -11,6 +11,7 @@ use std::fs;
 use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
@@ -235,14 +236,26 @@ impl Repo {
         );
     }
 
-    fn add_unique_comment(&self) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock is after the epoch")
-            .as_nanos();
+    fn lcov_sources(&self) -> Vec<String> {
+        let lcov =
+            fs::read_to_string(self.path("target/llvm-cov/lcov.info")).expect("read lcov.info");
 
-        self.append("crates/leaf/src/lib.rs", &format!("\n// edit {nanos}\n"));
+        lcov.lines()
+            .filter_map(|line| line.strip_prefix("SF:"))
+            .map(str::to_owned)
+            .collect()
     }
+
+    fn add_comment(&self, stamp: u128) {
+        self.append("crates/leaf/src/lib.rs", &format!("\n// edit {stamp}\n"));
+    }
+}
+
+fn unique_stamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_nanos()
 }
 
 #[test]
@@ -265,6 +278,47 @@ fn test_selects_a_member() {
         .assert_success()
         .assert_contains("increments")
         .assert_lacks("greeting_comes_from_outside_the_workspace");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn concurrent_calls_for_one_run_build_it_once() {
+    let stamp = unique_stamp();
+    let repos = [Repo::new(), Repo::new()];
+
+    for repo in &repos {
+        repo.add_comment(stamp);
+    }
+
+    let outcomes: Vec<Outcome> = thread::scope(|scope| {
+        let calls: Vec<_> = repos
+            .iter()
+            .map(|repo| scope.spawn(|| repo.call(&["test", "-p", "leaf"])))
+            .collect();
+
+        calls
+            .into_iter()
+            .map(|call| call.join().expect("the call finishes"))
+            .collect()
+    });
+    let mut tested_and_cached: Vec<(bool, bool)> = outcomes
+        .iter()
+        .map(|outcome| {
+            let text = outcome.assert_success().all();
+
+            (text.contains("increments"), text.contains("cached pass"))
+        })
+        .collect();
+
+    tested_and_cached.sort_unstable();
+
+    assert_eq!(
+        tested_and_cached,
+        [(false, true), (true, false)],
+        "{}\n---\n{}",
+        outcomes[0].all(),
+        outcomes[1].all()
+    );
 }
 
 #[test]
@@ -388,7 +442,7 @@ fn clippy_runs_on_the_workspace_base_after_an_edit() {
 fn build_runs_on_the_workspace_base_after_an_edit() {
     let repo = Repo::new();
     repo.add_leaf_test("added_for_build", 10);
-    repo.add_unique_comment();
+    repo.add_comment(unique_stamp());
 
     repo.call(&["build", "--base", "HEAD"])
         .assert_success()
@@ -466,10 +520,86 @@ fn llvm_cov_writes_the_reports_and_prints_the_summary() {
     assert!(repo.path("target/llvm-cov/html/index.html").is_file());
     assert!(repo.path("target/llvm-cov/summary.txt").is_file());
 
+    let sources = repo.lcov_sources();
+
+    assert!(
+        sources
+            .iter()
+            .any(|source| source == "crates/leaf/src/lib.rs"),
+        "lcov.info names no source file relative to the workspace root: {sources:?}"
+    );
+
     repo.call(&["llvm-cov", "--add-untracked"])
         .assert_success()
         .assert_lacks("Compiling")
         .assert_contains("TOTAL");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn llvm_cov_routes_the_exclude_and_report_flags() {
+    let repo = Repo::new();
+
+    repo.call(&[
+        "llvm-cov",
+        "--workspace",
+        "--exclude",
+        "app",
+        "--ignore-filename-regex",
+        "matches-no-file",
+        "--fail-under-lines",
+        "0",
+        "--show-missing-lines",
+    ])
+    .assert_success()
+    .assert_contains("TOTAL");
+
+    assert!(repo.path("target/llvm-cov/html/index.html").is_file());
+
+    let sources = repo.lcov_sources();
+
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.starts_with("crates/leaf/")),
+        "{sources:?}"
+    );
+    assert!(
+        !sources
+            .iter()
+            .any(|source| source.starts_with("crates/app/")),
+        "{sources:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn llvm_cov_reports_only_the_selected_package() {
+    let repo = Repo::new();
+
+    repo.call(&["llvm-cov", "-p", "leaf"]).assert_success();
+
+    let sources = repo.lcov_sources();
+
+    assert!(!sources.is_empty());
+    assert!(
+        sources
+            .iter()
+            .all(|source| source.starts_with("crates/leaf/")),
+        "{sources:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn llvm_cov_fails_on_a_missed_threshold_and_installs_nothing() {
+    let repo = Repo::new();
+
+    repo.call(&["llvm-cov", "--fail-under-lines", "100"])
+        .assert_failure()
+        .assert_contains("TOTAL");
+
+    assert!(!repo.path("target/llvm-cov").exists());
 }
 
 #[test]

@@ -1,3 +1,5 @@
+//! Test helper that sets the modification time of a file for the guard tests.
+
 use std::fs::File;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};

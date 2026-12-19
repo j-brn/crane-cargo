@@ -1,18 +1,19 @@
 //! Everything `crane-cargo` asks of the `nix` command, and the Nix text it writes.
 
-use std::fs;
-use std::path::{Component, PathBuf};
+use std::env;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
-use serde::de::{Deserializer, Error as _};
 
 use crate::process;
 use crate::request::{self, Request};
 
 /// A store derivation path: `/nix/store/<hash>-<name>.drv`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) struct Derivation(String);
 
 impl Derivation {
@@ -30,6 +31,122 @@ impl Derivation {
             .status()
             .is_ok_and(|status| status.success())
     }
+
+    fn file_name(&self) -> &str {
+        self.0
+            .strip_prefix("/nix/store/")
+            .expect("a derivation path starts with the store directory")
+    }
+
+    fn name(&self) -> &str {
+        self.file_name()
+            .get(33..)
+            .and_then(|rest| rest.strip_suffix(".drv"))
+            .expect("a derivation path ends in -<name>.drv")
+    }
+
+    fn lock_file(&self, directories: &[PathBuf]) -> Result<File> {
+        let mut last = None;
+
+        for directory in directories {
+            match open_lock_file(directory, self.file_name()) {
+                Ok(file) => return Ok(file),
+                Err(error) => last = Some(error),
+            }
+        }
+
+        Err(last.unwrap_or_else(|| {
+            anyhow!("XDG_RUNTIME_DIR, XDG_CACHE_HOME and HOME name no absolute directory")
+        }))
+    }
+
+    fn hold(&self, file: &File) -> Result<()> {
+        let failed = || format!("cannot lock the run of {}", self.name());
+
+        match file.try_lock() {
+            Ok(()) => Ok(()),
+            Err(TryLockError::WouldBlock) => {
+                eprintln!(
+                    "note: waiting for another crane-cargo call that builds {}",
+                    self.name()
+                );
+
+                file.lock().with_context(failed)
+            }
+            Err(TryLockError::Error(error)) => Err(error).with_context(failed),
+        }
+    }
+}
+
+/// Takes the exclusive lock of each run in `runs`, in a fixed order, and returns
+/// the lock files; dropping them releases the locks.
+///
+/// A lock file lives in `crane-cargo` under the first of `$XDG_RUNTIME_DIR`,
+/// `$XDG_CACHE_HOME` and `~/.cache` where it can be created. When it can be
+/// created in none of them, the call goes on without locks after a warning.
+/// Lock files are never removed, because removing one that another process
+/// holds would reopen the race.
+///
+/// # Errors
+///
+/// Fails when a lock file cannot be locked.
+pub(crate) fn lock(runs: &[Derivation]) -> Result<Vec<File>> {
+    lock_in(runs, &lock_directories())
+}
+
+fn lock_directories() -> Vec<PathBuf> {
+    let absolute = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+
+    [
+        absolute("XDG_RUNTIME_DIR"),
+        absolute("XDG_CACHE_HOME"),
+        absolute("HOME").map(|home| home.join(".cache")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|directory| directory.join("crane-cargo"))
+    .collect()
+}
+
+fn lock_in(runs: &[Derivation], directories: &[PathBuf]) -> Result<Vec<File>> {
+    let mut runs: Vec<&Derivation> = runs.iter().collect();
+
+    runs.sort();
+    runs.dedup();
+
+    let opened: Result<Vec<File>> = runs.iter().map(|run| run.lock_file(directories)).collect();
+    let files = match opened {
+        Ok(files) => files,
+        Err(error) => {
+            eprintln!("warning: running without a lock: {error:#}");
+
+            return Ok(Vec::new());
+        }
+    };
+
+    for (run, file) in runs.iter().zip(&files) {
+        run.hold(file)?;
+    }
+
+    Ok(files)
+}
+
+fn open_lock_file(directory: &Path, name: &str) -> Result<File> {
+    fs::create_dir_all(directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+
+    let path = directory.join(format!("{name}.lock"));
+
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot create the lock file {}", path.display()))
 }
 
 impl TryFrom<String> for Derivation {
@@ -60,38 +177,11 @@ impl TryFrom<String> for Derivation {
     }
 }
 
-fn runs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Derivation>, D::Error> {
-    Vec::<String>::deserialize(deserializer)?
-        .into_iter()
-        .map(|text| {
-            Derivation::try_from(text.clone()).map_err(|_| {
-                D::Error::custom(format!(
-                    "plan field runs holds a non-derivation path: {text:?}"
-                ))
-            })
-        })
-        .collect()
-}
-
-fn artifacts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Derivation>, D::Error> {
-    Option::<String>::deserialize(deserializer)?
-        .map(|text| {
-            Derivation::try_from(text.clone()).map_err(|_| {
-                D::Error::custom(format!(
-                    "plan field artifacts is not a derivation path: {text:?}"
-                ))
-            })
-        })
-        .transpose()
-}
-
 /// What `plan` answers for a request.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Plan {
-    #[serde(deserialize_with = "runs")]
     pub(crate) runs: Vec<Derivation>,
-    #[serde(deserialize_with = "artifacts")]
     pub(crate) artifacts: Option<Derivation>,
     pub(crate) notes: Vec<String>,
     pub(crate) profile_dir: String,
@@ -232,12 +322,15 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, File, TryLockError};
     use std::path::PathBuf;
+    use std::slice;
 
     use serde_json::json;
 
     use super::{
-        Derivation, Plan, apply_expression, escape_string, flake_reference, request_expression,
+        Derivation, Plan, apply_expression, escape_string, flake_reference, lock_in,
+        request_expression,
     };
     use crate::request::{Base, Request, Subcommand};
 
@@ -326,6 +419,55 @@ mod tests {
     }
 
     #[test]
+    fn a_held_lock_blocks_a_second_one_until_it_is_dropped() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let directories = [directory.path().to_owned()];
+        let run = derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)));
+        let other = derivation(&format!("/nix/store/{}-y.drv", "b".repeat(32)));
+        let path = directory
+            .path()
+            .join(format!("{}-x.drv.lock", "a".repeat(32)));
+
+        let held = lock_in(&[run.clone(), run], &directories).expect("first lock");
+        let second = File::open(&path).expect("open the lock file");
+
+        assert_eq!(held.len(), 1);
+        assert!(matches!(second.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(lock_in(&[other], &directories).expect("another derivation"));
+
+        drop(held);
+
+        assert!(second.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_lock_falls_back_to_the_next_directory_or_to_none() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let file = directory.path().join("file");
+
+        fs::write(&file, "").expect("write a file");
+
+        let unusable = file.join("crane-cargo");
+        let usable = directory.path().join("crane-cargo");
+        let run = derivation(&format!("/nix/store/{}-x.drv", "a".repeat(32)));
+
+        let held = lock_in(slice::from_ref(&run), &[unusable.clone(), usable.clone()])
+            .expect("the second directory");
+
+        assert_eq!(held.len(), 1);
+        assert!(
+            usable
+                .join(format!("{}-x.drv.lock", "a".repeat(32)))
+                .is_file()
+        );
+        assert!(
+            lock_in(&[run], &[unusable])
+                .expect("no directory")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn derivation_paths_are_checked_strictly() {
         let hash = "a".repeat(32);
         let accepts = |text: &str| Derivation::try_from(text.to_owned()).is_ok();
@@ -396,13 +538,17 @@ mod tests {
             }))
         };
 
-        for (field, bad) in [
-            ("runs", from("/tmp/x.drv", &good)),
-            ("artifacts", from(&good, "x")),
+        for (value, bad) in [
+            ("/tmp/x.drv", from("/tmp/x.drv", &good)),
+            ("x", from(&good, "x")),
         ] {
             let message = bad.expect_err("invalid").to_string();
 
-            assert!(message.contains(field), "{field}: {message}");
+            assert!(
+                message.contains("not a derivation path"),
+                "{value}: {message}"
+            );
+            assert!(message.contains(value), "{value}: {message}");
         }
     }
 }

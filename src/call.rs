@@ -216,12 +216,22 @@ impl Call {
     }
 
     fn run_cached(&self, plan: &Plan) -> Result<()> {
+        let rerun = self.own.rerun;
+
+        if !rerun && plan.runs.iter().all(Derivation::outputs_valid) {
+            println!("cached pass");
+
+            return Ok(());
+        }
+
+        // Testing again under the lock lets a call that waited for another call
+        // of the same run report its output instead of building it without a log.
+        let _locks = nix::lock(&plan.runs)?;
         let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
             .runs
             .iter()
             .cloned()
-            .partition(|run| run.outputs_valid());
-        let rerun = self.own.rerun;
+            .partition(Derivation::outputs_valid);
 
         if missing.is_empty() && !rerun {
             println!("cached pass");

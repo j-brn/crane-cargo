@@ -128,12 +128,15 @@ let
     request:
     let
       args = coverageArgs // builderArgs.craneArgs "llvmCov" request;
+      reportArgs = builderArgs.llvmCovReportArgs request.cargoArgs;
       nextest = args.cargoLlvmCovCommand == "nextest";
+      # report refuses --exclude and --exclude-from-report, which --no-run accepts.
+      # The summary runs last, so a missed threshold ends the build log with its table.
       reports = ''
         mkdir -p "$out"
-        cargoWithProfile llvm-cov report --lcov --output-path "$out/lcov.info"
-        cargoWithProfile llvm-cov report --html --output-dir "$out"
-        cargoWithProfile llvm-cov report | tee "$out/summary.txt"
+        cargoWithProfile llvm-cov ${reportArgs.reportWord} ${reportArgs.lcov} --lcov --output-path "$out/lcov.info"
+        cargoWithProfile llvm-cov ${reportArgs.reportWord} ${reportArgs.html} --html --output-dir "$out"
+        cargoWithProfile llvm-cov ${reportArgs.reportWord} ${reportArgs.summary} | tee "$out/summary.txt"
       '';
     in
     # cargo-llvm-cov hands --profile on to nextest, which reads it as a nextest profile.
@@ -191,8 +194,10 @@ in
     derivation or `{ flake = ref; }`; a run on a workspace base built from another
     source carries the guard. doc, llvm-cov and tarpaulin ignore `base` and
     `doctestArgs`. doc inherits the dependency base and writes `share/doc`;
-    llvm-cov writes `lcov.info`, `html/` and `summary.txt` and tarpaulin its
-    cobertura XML and HTML reports into the output root.
+    llvm-cov writes `lcov.info`, `html/` and `summary.txt`, which name source
+    files relative to the workspace root, and fails without them when a
+    `--fail-under-*` or `--fail-uncovered-*` threshold is missed. tarpaulin
+    writes its cobertura XML and HTML reports into the output root.
   */
   plan =
     {

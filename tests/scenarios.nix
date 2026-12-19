@@ -171,7 +171,171 @@ let
   hasInput =
     package: drv: lib.elem package.drvPath (map (input: input.drvPath or "") drv.nativeBuildInputs);
 
+  # Each row pins the test step and the three report steps of one llvm-cov run.
+  llvmCovCalls = [
+    {
+      failure = "the default llvm-cov arguments do not select the workspace in every step";
+      cargoArgs = [ ];
+      test = "--workspace";
+      reports = "--workspace";
+    }
+    {
+      failure = "-p leaf does not reach every llvm-cov step";
+      cargoArgs = leaf;
+      test = "-p leaf";
+      reports = "-p leaf";
+    }
+    {
+      failure = "an attached -pleaf does not reach every llvm-cov step";
+      cargoArgs = [ "-pleaf" ];
+      test = "-pleaf";
+      reports = "-pleaf";
+    }
+    {
+      failure = "--package=leaf does not reach every llvm-cov step";
+      cargoArgs = [ "--package=leaf" ];
+      test = "'--package=leaf'";
+      reports = "'--package=leaf'";
+    }
+    {
+      failure = "--all does not reach every llvm-cov step";
+      cargoArgs = [ "--all" ];
+      test = "--all";
+      reports = "--all";
+    }
+    {
+      failure = "a repeated -p does not reach every llvm-cov step";
+      cargoArgs = leaf ++ [
+        "-p"
+        "app"
+      ];
+      test = "-p leaf -p app";
+      reports = "-p leaf -p app";
+    }
+    {
+      failure = "the value of a test-step flag is routed as a flag of its own";
+      cargoArgs = leaf ++ [
+        "--features"
+        "--workspace"
+      ];
+      test = "-p leaf --features --workspace";
+      reports = "-p leaf";
+    }
+    {
+      failure = "--include-ffi reaches a report step";
+      cargoArgs = leaf ++ [ "--include-ffi" ];
+      test = "-p leaf --include-ffi";
+      reports = "-p leaf";
+    }
+    {
+      failure = "--workspace --exclude app does not reach every llvm-cov step";
+      cargoArgs = [
+        "--workspace"
+        "--exclude"
+        "app"
+      ];
+      test = "--workspace --exclude app";
+      reports = "--workspace --exclude app";
+      reportWord = "--no-run";
+    }
+    {
+      failure = "--exclude-from-report=value does not select the --no-run reports";
+      cargoArgs = leaf ++ [ "--exclude-from-report=app" ];
+      test = "-p leaf";
+      reports = "-p leaf '--exclude-from-report=app'";
+      reportWord = "--no-run";
+    }
+    {
+      failure = "--ignore-filename-regex with a separate value does not reach the reports only";
+      cargoArgs = [
+        "--ignore-filename-regex"
+        "generated"
+      ];
+      test = "";
+      reports = "--ignore-filename-regex generated";
+    }
+    {
+      failure = "--ignore-filename-regex=value does not reach the reports only";
+      cargoArgs = leaf ++ [ "--ignore-filename-regex=generated" ];
+      test = "-p leaf";
+      reports = "-p leaf '--ignore-filename-regex=generated'";
+    }
+    {
+      failure = "--fail-under-lines does not reach the summary call only";
+      cargoArgs = leaf ++ [
+        "--fail-under-lines"
+        "80"
+      ];
+      test = "-p leaf";
+      reports = "-p leaf";
+      summary = "-p leaf --fail-under-lines 80";
+    }
+    {
+      failure = "a report flag after a literal -- leaves the test step";
+      cargoArgs = leaf ++ [
+        "--"
+        "--fail-under-lines"
+        "80"
+      ];
+      test = "-p leaf -- --fail-under-lines 80";
+      reports = "-p leaf";
+    }
+    {
+      failure = "a leading nextest with report flags does not split them";
+      cargoArgs = [
+        "nextest"
+      ]
+      ++ leaf
+      ++ [
+        "--fail-under-lines=80"
+        "--skip-functions"
+        "--show-instantiations"
+      ];
+      command = "nextest";
+      test = "-p leaf";
+      reports = "-p leaf";
+      lcov = "-p leaf --skip-functions";
+      html = "-p leaf --show-instantiations";
+      summary = "-p leaf '--fail-under-lines=80'";
+    }
+    {
+      failure = "a report flag in defaultArgs.llvmCov does not reach the reports of the check";
+      check =
+        (workspaceWith {
+          defaultArgs.llvmCov = [
+            "--workspace"
+            "--ignore-filename-regex"
+            "generated"
+          ];
+        }).optionalChecks.llvmCov;
+      test = "--workspace";
+      reports = "--workspace --ignore-filename-regex generated";
+    }
+  ];
+  llvmCovCallsHold = lib.all (
+    row:
+    let
+      run =
+        row.check or (runOf defaultWorkspace {
+          subcommand = "llvm-cov";
+          inherit (row) cargoArgs;
+        }).run;
+      words =
+        args: lib.concatStringsSep " " ([ "--remap-path-prefix" ] ++ lib.optional (args != "") args);
+      report = args: "cargoWithProfile llvm-cov ${row.reportWord or "report"} ${words args}";
+    in
+    lib.assertMsg (
+      has "llvm-cov \"${row.command or "test"}\" --locked --no-report ${words row.test}\n" (commandOf run)
+      && lib.all (line: has line run.postBuild) [
+        ''${report (row.lcov or row.reports)} --lcov --output-path "$out/lcov.info"''
+        ''${report (row.html or row.reports)} --html --output-dir "$out"''
+        ''${report (row.summary or row.reports)} | tee "$out/summary.txt"''
+      ]
+    ) row.failure
+  ) llvmCovCalls;
+
   optionalAssertions =
+    assert llvmCovCallsHold;
     assert lib.assertMsg (
       has "cargoWithProfile doc --locked --features x --no-deps -p leaf" (commandOf docLeaf.run)
       && docLeaf.artifacts.drvPath == extraArgs.checks.deps.drvPath
@@ -184,31 +348,37 @@ let
       && !(has "--no-deps --no-deps" (commandOf docNoDeps.run))
     ) "a --no-deps in the doc arguments is passed twice";
     assert lib.assertMsg (
-      has ''llvm-cov "test" --locked --no-report -p leaf'' (commandOf llvmCovLeaf.run)
+      has ''llvm-cov "test" --locked --no-report --remap-path-prefix -p leaf'' (commandOf llvmCovLeaf.run)
       && !(hasInput pkgs.cargo-nextest llvmCovLeaf.run)
     ) "an llvm-cov run does not get its arguments";
     assert lib.assertMsg (
-      has ''llvm-cov "nextest" --locked --no-report -p leaf'' (commandOf llvmCovNextest.run)
+      has ''llvm-cov "nextest" --locked --no-report --remap-path-prefix -p leaf'' (
+        commandOf llvmCovNextest.run
+      )
       && hasInput pkgs.cargo-nextest llvmCovNextest.run
     ) "a leading nextest does not select cargo llvm-cov nextest";
-    assert lib.assertMsg (has ''llvm-cov "nextest" --locked --no-report --workspace'' (
-      commandOf llvmCovBareNextest.run
-    )) "a bare nextest gets no default arguments";
+    assert lib.assertMsg
+      (has ''llvm-cov "nextest" --locked --no-report --remap-path-prefix --workspace'' (
+        commandOf llvmCovBareNextest.run
+      ))
+      "a bare nextest gets no default arguments";
     assert lib.assertMsg (
       has "doc --locked --no-deps --workspace" (commandOf docBareNoDeps.run)
       && !(has "--no-deps --no-deps" (commandOf docBareNoDeps.run))
     ) "a bare --no-deps in the doc arguments does not get the default arguments";
     assert lib.assertMsg (
-      has ''llvm-cov "test" --locked --no-report -p leaf'' (commandOf llvmCovLeadingTest.run)
+      has ''llvm-cov "test" --locked --no-report --remap-path-prefix -p leaf'' (
+        commandOf llvmCovLeadingTest.run
+      )
       && !(has "test test" (commandOf llvmCovLeadingTest.run))
     ) "a leading test is not dropped from the llvm-cov arguments";
-    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report --workspace'' (
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report --remap-path-prefix --workspace'' (
       commandOf llvmCovBareTest.run
     )) "a bare test gets no default arguments";
-    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report -p leaf'' (
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report --remap-path-prefix -p leaf'' (
       commandOf llvmCovTestDefaults.run
     )) "a leading test in defaultArgs.llvmCov is not dropped";
-    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report -p leaf'' (
+    assert lib.assertMsg (has ''llvm-cov "test" --locked --no-report --remap-path-prefix -p leaf'' (
       commandOf llvmCovNextestDefaultsBareTest.run
     )) "a bare test does not win over a nextest in defaultArgs.llvmCov";
     assert lib.assertMsg (
@@ -233,7 +403,7 @@ let
       }).run.drvPath
     ) "llvm-cov nextest accepts a profile that nextest misreads";
     assert lib.assertMsg (
-      has "llvm-cov report --lcov" extraPostBuild.optionalChecks.llvmCov.postBuild
+      has "llvm-cov report --remap-path-prefix --workspace --lcov" extraPostBuild.optionalChecks.llvmCov.postBuild
       && has "echo after-reports" extraPostBuild.optionalChecks.llvmCov.postBuild
     ) "overrides.llvmCov.postBuild keeps the reports and adds its own text";
     assert lib.assertMsg (fails defaultWorkspace.optionalChecks.audit.drvPath)
@@ -556,6 +726,8 @@ lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
     for coverage in ${optional.llvmCov} ${llvmCovNextest.run}; do
       test -f "$coverage/lcov.info" && test -f "$coverage/html/index.html"
       grep -q TOTAL "$coverage/summary.txt"
+      grep -qx 'SF:crates/leaf/src/lib.rs' "$coverage/lcov.info"
+      ! grep -q '^SF:/' "$coverage/lcov.info"
     done
     ${lib.optionalString onX86 ''
       test -f ${optional.tarpaulin}/cobertura.xml

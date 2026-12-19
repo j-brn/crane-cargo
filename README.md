@@ -87,10 +87,10 @@ Everything else goes to cargo and replaces the check's default arguments. `--rel
 
 What each subcommand leaves behind:
 
-- `test` and `clippy` cache a pass in the store. A repeated call prints `cached pass`.
+- `test` and `clippy` cache a pass in the store. A repeated call prints `cached pass`. A call that needs a run another call is building waits for it.
 - `build` copies executables and `cdylib` and `staticlib` files into `<target directory>/<profile directory>/`.
 - `doc` replaces `<target directory>/doc`. It always passes `--no-deps`.
-- `llvm-cov` replaces `<target directory>/llvm-cov` with `lcov.info`, `html/` and `summary.txt`, and prints the summary. A leading `nextest` runs the tests with cargo-nextest.
+- `llvm-cov` replaces `<target directory>/llvm-cov` with `lcov.info`, `html/` and `summary.txt`, and prints the summary. A leading `nextest` runs the tests with cargo-nextest. Paths in `lcov.info` are relative to the workspace root.
 - `tarpaulin` replaces `<target directory>/tarpaulin` with `cobertura.xml` and `tarpaulin-report.html`. It runs on x86_64-linux only.
 
 `crane-cargo <subcommand> --help` lists the flags.
@@ -102,6 +102,16 @@ cargo-llvm-cov needs `llvm-cov` and `llvm-profdata`. With rust-overlay, add the 
 ```nix
 craneLib = (crane.mkLib pkgs).overrideToolchain (
   p: p.rust-bin.stable.latest.minimal.override { extensions = [ "llvm-tools" ]; }
+);
+```
+
+With fenix:
+
+```nix
+craneLib = (crane.mkLib pkgs).overrideToolchain (
+  p: fenix.packages.${p.stdenv.hostPlatform.system}.stable.withComponents [
+    "cargo" "rustc" "rust-std" "llvm-tools"
+  ]
 );
 ```
 
@@ -129,7 +139,7 @@ A base must come from a revision you trust.
 - The sandbox sees only `src` and `testSrc`: no network, no home directory, no caller environment.
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
 - `doc` never documents dependencies.
-- `llvm-cov` and `tarpaulin` compile the dependencies on every new run. `lcov.info` and `cobertura.xml` hold sandbox paths such as `/build/source/...`.
+- `llvm-cov` and `tarpaulin` compile the dependencies on every new run. A missed `--fail-under-*` threshold fails the call and leaves no reports; the summary is in the build log.
 - `llvm-cov nextest` runs in the dev and release profiles only.
 - `--changed` on a clean tree is an error.
 

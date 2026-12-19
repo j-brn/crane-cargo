@@ -2,6 +2,8 @@
 
 use crate::request::Subcommand;
 
+const DOC_DIR: &str = "doc";
+const DOC_SOURCE: &str = "share/doc";
 const LLVM_COV_DIR: &str = "llvm-cov";
 const LLVM_COV_SUMMARY: &str = "summary.txt";
 const TARPAULIN_DIR: &str = "tarpaulin";
@@ -30,8 +32,8 @@ impl AfterRun {
             Subcommand::Test | Subcommand::Clippy => Self::CachedPass,
             Subcommand::Build => Self::Binaries,
             Subcommand::Doc => Self::Directory {
-                from: Some("share/doc"),
-                to: "doc",
+                from: Some(DOC_SOURCE),
+                to: DOC_DIR,
                 print: None,
             },
             Subcommand::LlvmCov => Self::Directory {

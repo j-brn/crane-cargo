@@ -30,8 +30,25 @@
       };
 
       toolchains = {
-        fenix = pkgs: fenix.packages.${pkgs.stdenv.hostPlatform.system}.stable.toolchain;
-        rust-overlay = pkgs: (pkgs.extend rust-overlay.overlays.default).rust-bin.stable.latest.default;
+        fenix = {
+          default = pkgs: fenix.packages.${pkgs.stdenv.hostPlatform.system}.stable.toolchain;
+          withLlvmTools =
+            pkgs:
+            fenix.packages.${pkgs.stdenv.hostPlatform.system}.stable.withComponents [
+              "cargo"
+              "rustc"
+              "rust-std"
+              "llvm-tools"
+            ];
+        };
+        rust-overlay = {
+          default = pkgs: (pkgs.extend rust-overlay.overlays.default).rust-bin.stable.latest.default;
+          withLlvmTools =
+            pkgs:
+            (pkgs.extend rust-overlay.overlays.default).rust-bin.stable.latest.minimal.override {
+              extensions = [ "llvm-tools" ];
+            };
+        };
       };
 
       checksFor =
@@ -45,7 +62,7 @@
             crane-cargo.lib.mkRustWorkspace (
               args
               // {
-                craneLib = (crane.mkLib pkgs).overrideToolchain (toolchain pkgs);
+                craneLib = (crane.mkLib pkgs).overrideToolchain (toolchain.default pkgs);
               }
               // source
             );
@@ -80,6 +97,15 @@
               ];
           # The build script watches data, so it has to run again while the other units stay fresh.
           "${name}-base-script-run" = baseRun (import ../fixture/data-deletion.nix).consistent [ ];
+          # Without the fixture's llvmCov override, cargo-llvm-cov has to find the tools in the toolchain.
+          "${name}-llvm-cov" =
+            (crane-cargo.lib.mkRustWorkspace (
+              args
+              // {
+                craneLib = (crane.mkLib pkgs).overrideToolchain (toolchain.withLlvmTools pkgs);
+                overrides = builtins.removeAttrs args.overrides [ "llvmCov" ];
+              }
+            )).optionalChecks.llvmCov;
         };
     in
     {

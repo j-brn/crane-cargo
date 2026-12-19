@@ -227,7 +227,6 @@ mod tests {
     use clap::{CommandFactory, Parser};
 
     use super::{Cli, OwnFlags, own_flag};
-    use crate::cargo_args::Parsed;
     use crate::request::Subcommand;
 
     #[test]
@@ -246,14 +245,6 @@ mod tests {
     fn error(argv: &[&str]) -> String {
         Cli::try_parse_from(argv)
             .expect_err("arguments are rejected")
-            .to_string()
-    }
-
-    fn rejection(argv: &[&str]) -> String {
-        let (subcommand, _, tail) = split(argv);
-
-        Parsed::parse(subcommand, &tail)
-            .expect_err("rejected")
             .to_string()
     }
 
@@ -318,61 +309,11 @@ mod tests {
     }
 
     #[test]
-    fn an_own_flag_after_the_first_cargo_argument_is_rejected() {
-        assert_eq!(
-            rejection(&["crane-cargo", "test", "-p", "x", "--rerun"]),
-            "--rerun must come before the first cargo argument"
-        );
-        assert_eq!(
-            rejection(&["crane-cargo", "build", "-p", "x", "--base=HEAD"]),
-            "--base must come before the first cargo argument"
-        );
-    }
-
-    #[test]
-    fn flags_a_subcommand_lacks_are_rejected_at_any_position() {
-        for (argv, message) in [
-            (
-                &["crane-cargo", "build", "--changed"][..],
-                "build does not take --changed",
-            ),
-            (
-                &["crane-cargo", "build", "--rerun"],
-                "build does not take --rerun",
-            ),
-            (
-                &["crane-cargo", "clippy", "--changed"],
-                "clippy does not take --changed",
-            ),
-            (
-                &["crane-cargo", "doc", "--base", "x"],
-                "doc does not take --base",
-            ),
-            (
-                &["crane-cargo", "llvm-cov", "--rerun"],
-                "llvm-cov does not take --rerun",
-            ),
-            (
-                &["crane-cargo", "tarpaulin", "--changed"],
-                "tarpaulin does not take --changed",
-            ),
-            (
-                &["crane-cargo", "build", "-p", "x", "--changed"],
-                "build does not take --changed",
-            ),
-        ] {
-            assert_eq!(rejection(argv), message, "{argv:?}");
-        }
-    }
-
-    #[test]
     fn own_flags_after_the_separator_pass_through() {
         let (_, own, tail) = split(&["crane-cargo", "build", "--", "--rerun", "--base", "x"]);
-        let parsed =
-            Parsed::parse(Subcommand::Build, &tail).expect("tool arguments are not scanned");
 
         assert_eq!(own, OwnFlags::default());
-        assert_eq!(parsed.cargo_args, ["--", "--rerun", "--base", "x"]);
+        assert_eq!(tail, ["--", "--rerun", "--base", "x"]);
     }
 
     #[test]
