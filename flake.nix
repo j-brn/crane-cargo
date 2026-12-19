@@ -37,13 +37,36 @@
         ];
       };
 
+      # The unit tests of src/cargo_args.rs check their value flags against this table.
+      llvmCovFlagTable =
+        let
+          inherit (nixpkgs) lib;
+          builderArgs = import ./nix/builder-args.nix {
+            inherit lib;
+            commonArgs = { };
+            defaultArgs = { };
+            overrides = { };
+            incremental = false;
+          };
+        in
+        builtins.toFile "llvm-cov-flags" (
+          lib.concatLines (
+            lib.mapAttrsToList (
+              flag: takesValue: "${flag} ${lib.boolToString takesValue}"
+            ) builderArgs.llvmCovTakesValue
+          )
+        );
+
       ownWorkspace =
         pkgs:
         self.lib.mkRustWorkspace {
           craneLib = mkCraneLib pkgs;
           src = crateSource;
           commonArgs.strictDeps = true;
-          overrides.nextest.nativeBuildInputs = [ pkgs.git ];
+          overrides.nextest = {
+            nativeBuildInputs = [ pkgs.git ];
+            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovFlagTable;
+          };
         };
 
       nixSource = nixpkgs.lib.fileset.toSource {
@@ -122,6 +145,7 @@
         in
         {
           default = (pkgs.mkShell.override { stdenv = moldStdenv pkgs; }) {
+            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovFlagTable;
             packages = [
               self.packages.${system}.default
               pkgs.cargo

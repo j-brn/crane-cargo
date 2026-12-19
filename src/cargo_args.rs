@@ -31,6 +31,7 @@ pub(crate) struct Parsed {
     has_no_tests: bool,
 }
 
+#[derive(Clone, Copy)]
 enum Class {
     Profile,
     Release,
@@ -65,47 +66,112 @@ impl Class {
             bail!("{name} is not supported: {reason}");
         }
 
-        match (subcommand, name) {
-            (Subcommand::Tarpaulin, "--config") => Ok(Self::PassValue),
-            _ => Self::common_to_all(name),
+        let class = CLASSES.iter().find(|(subcommands, _, names)| {
+            (subcommands.is_empty() || subcommands.contains(&subcommand)) && names.contains(&name)
+        });
+
+        match (class, rejection(name)) {
+            (Some((_, class, _)), _) => Ok(*class),
+            (None, Some(reason)) => bail!("{name} is not supported: {reason}"),
+            (None, None) => Ok(Self::Other),
         }
     }
-
-    fn common_to_all(name: &str) -> Result<Self> {
-        let class = match name {
-            "--release" | "-r" => Self::Release,
-            "--profile" => Self::Profile,
-            "-p" | "--package" => Self::Package,
-            "--exclude" => Self::Exclude,
-            "--workspace" | "--all" => Self::Workspace,
-            "--features" | "-F" => Self::SelectionValue,
-            "--all-features" | "--no-default-features" => Self::SelectionBare,
-            "-E" | "--filterset" => Self::Filterset,
-            "--bin" | "--test" | "--example" | "--bench" => Self::NarrowValue,
-            "--lib" | "--bins" | "--tests" | "--examples" | "--benches" => Self::NarrowBare,
-            "-j"
-            | "--jobs"
-            | "--build-jobs"
-            | "--test-threads"
-            | "--color"
-            | "--retries"
-            | "--status-level"
-            | "--final-status-level"
-            | "--failure-output"
-            | "--success-output"
-            | "--partition"
-            | "--run-ignored"
-            | "--max-fail"
-            | "--no-tests" => Self::PassValue,
-            _ => match rejection(name) {
-                Some(reason) => bail!("{name} is not supported: {reason}"),
-                None => Self::Other,
-            },
-        };
-
-        Ok(class)
-    }
 }
+
+/// The flags with a class of their own: the subcommands that give it, where
+/// none means every subcommand, the class and the flag names.
+const CLASSES: &[(&[Subcommand], Class, &[&str])] = &[
+    (&[Subcommand::Tarpaulin], Class::PassValue, &["--config"]),
+    (
+        &[Subcommand::Test, Subcommand::LlvmCov],
+        Class::PassValue,
+        &[
+            "--cargo-message-format",
+            "-R",
+            "--platform-filter",
+            "--flaky-result",
+            "--debugger",
+            "--tracer",
+            "--stress-count",
+            "--stress-duration",
+            "--show-progress",
+            "--max-progress-running",
+            "--message-format-version",
+            "--archive-file",
+            "--archive-format",
+            "--extract-to",
+            "--cargo-metadata",
+            "--workspace-remap",
+            "--binaries-metadata",
+            "--target-dir-remap",
+            "--build-dir-remap",
+            "--config-file",
+            "--user-config-file",
+            "--tool-config-file",
+            "-P",
+        ],
+    ),
+    (
+        &[Subcommand::LlvmCov],
+        Class::PassValue,
+        &[
+            "--exclude-from-test",
+            "--exclude-from-report",
+            "--dep-coverage",
+            "--ignore-filename-regex",
+            "--failure-mode",
+            "--fail-under-functions",
+            "--fail-under-lines",
+            "--fail-under-file-lines",
+            "--fail-under-regions",
+            "--fail-uncovered-lines",
+            "--fail-uncovered-regions",
+            "--fail-uncovered-functions",
+        ],
+    ),
+    (&[], Class::Release, &["--release", "-r"]),
+    (&[], Class::Profile, &["--profile"]),
+    (&[], Class::Package, &["-p", "--package"]),
+    (&[], Class::Exclude, &["--exclude"]),
+    (&[], Class::Workspace, &["--workspace", "--all"]),
+    (&[], Class::SelectionValue, &["--features", "-F"]),
+    (
+        &[],
+        Class::SelectionBare,
+        &["--all-features", "--no-default-features"],
+    ),
+    (&[], Class::Filterset, &["-E", "--filterset"]),
+    (
+        &[],
+        Class::NarrowValue,
+        &["--bin", "--test", "--example", "--bench"],
+    ),
+    (
+        &[],
+        Class::NarrowBare,
+        &["--lib", "--bins", "--tests", "--examples", "--benches"],
+    ),
+    (
+        &[],
+        Class::PassValue,
+        &[
+            "-j",
+            "--jobs",
+            "--build-jobs",
+            "--test-threads",
+            "--color",
+            "--retries",
+            "--status-level",
+            "--final-status-level",
+            "--failure-output",
+            "--success-output",
+            "--partition",
+            "--run-ignored",
+            "--max-fail",
+            "--no-tests",
+        ],
+    ),
+];
 
 fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
     const NEEDS_TESTS: &str = "the reports need the tests to run";
@@ -216,6 +282,24 @@ fn take_value(
     Ok(Some(next.clone()))
 }
 
+/// Whether `args`, the arguments after a literal `--`, hold one that is neither
+/// a flag nor the value of a flag, such as a test name.
+fn has_positional(subcommand: Subcommand, args: &[String]) -> bool {
+    let mut args = args.iter();
+
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            return true;
+        }
+
+        if Class::from_flag(subcommand, arg).is_ok_and(|class| class.takes_value()) {
+            args.next();
+        }
+    }
+
+    false
+}
+
 impl Parsed {
     /// Sorts the cargo arguments, which follow the own flags. Everything from a
     /// literal `--` on belongs to the cargo tool.
@@ -241,7 +325,7 @@ impl Parsed {
         while let Some(token) = tokens.next() {
             if token == "--" {
                 let rest = tokens.as_slice();
-                parsed.narrowed |= rest.iter().any(|arg| !arg.starts_with('-'));
+                parsed.narrowed |= has_positional(subcommand, rest);
                 parsed.cargo_args.push(token.clone());
                 parsed.cargo_args.extend_from_slice(rest);
                 break;
@@ -415,7 +499,10 @@ fn insert_before_separator(args: &mut Vec<String>, items: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Class, Parsed, split_flag};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::{env, fs};
+
+    use super::{CLASSES, Class, Parsed, split_flag};
     use crate::request::Subcommand;
     use crate::workspace::Member;
 
@@ -735,12 +822,60 @@ mod tests {
             &["--run-ignored", "all"],
             &["--max-fail", "3"],
             &["--no-tests", "pass"],
+            &["--stress-count", "5"],
+            &["-P", "ci"],
+            &["-Pci"],
+            &["--", "--test-threads", "1"],
+            &["--", "--test-threads=1", "-j", "2"],
         ] {
             let result = parsed(list);
 
             assert_eq!(result.cargo_args, list, "{list:?}");
             assert_eq!(result.doctest_args(&members), Ok(Vec::new()), "{list:?}");
         }
+    }
+
+    #[test]
+    fn a_name_after_a_value_flag_behind_the_separator_narrows() {
+        let members = [Member::fixture("a", "a", true)];
+
+        assert!(
+            parsed(&["--", "--test-threads", "1", "name"])
+                .doctest_args(&members)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn value_flags_agree_with_the_llvm_cov_routing_table() {
+        let path = env::var("CRANE_CARGO_LLVM_COV_FLAGS")
+            .expect("the dev shell and the nextest check set CRANE_CARGO_LLVM_COV_FLAGS");
+        let table = fs::read_to_string(path).expect("the routing table is readable");
+        let routed: BTreeMap<&str, bool> = table
+            .lines()
+            .map(|line| {
+                let (flag, takes_value) = line.split_once(' ').expect("a flag and a boolean");
+
+                (flag, takes_value == "true")
+            })
+            .collect();
+        let classified = CLASSES.iter().flat_map(|(_, _, names)| names.iter());
+        let flags: BTreeSet<&str> = routed.keys().chain(classified).copied().collect();
+        let mismatched: Vec<&str> = flags
+            .into_iter()
+            .filter(|flag| match Class::from_flag(Subcommand::LlvmCov, flag) {
+                // The profile and rejected flags never reach the routing.
+                Ok(Class::Profile) | Err(_) => false,
+                Ok(class) => class.takes_value() != routed.get(flag).copied().unwrap_or(false),
+            })
+            .collect();
+
+        assert!(routed.values().any(|takes_value| *takes_value));
+        assert!(routed.values().any(|takes_value| !*takes_value));
+        assert!(
+            mismatched.is_empty(),
+            "these flags take a value on one side only: {mismatched:?}"
+        );
     }
 
     #[test]
@@ -906,6 +1041,7 @@ mod tests {
                 "--no-default-ignore-filename-regex",
             ],
             &["--failure-mode", "all"],
+            &["--dep-coverage", "x"],
             &["--remap-path-prefix"],
         ] {
             let result = parse_for(Subcommand::LlvmCov, list).expect("accepted");

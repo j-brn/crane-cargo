@@ -402,6 +402,11 @@ in
     };
 
   /**
+    Whether each flag in the llvm-cov routing table takes a value, by flag name.
+  */
+  llvmCovTakesValue = lib.mapAttrs (_: flag: flag.takesValue) llvmCovFlags;
+
+  /**
     The directory under the target directory where cargo puts the output of `profile`.
   */
   profileDir =
