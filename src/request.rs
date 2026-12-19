@@ -1,12 +1,11 @@
 //! The request a call sends to `plan`.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::working_tree::Commit;
 
 /// The cargo action a call asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Subcommand {
     Test,
     Build,
@@ -27,6 +26,12 @@ impl Subcommand {
             Self::LlvmCov => "llvm-cov",
             Self::Tarpaulin => "tarpaulin",
         }
+    }
+}
+
+impl Serialize for Subcommand {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
     }
 }
 

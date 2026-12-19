@@ -13,6 +13,7 @@ mod nix;
 mod process;
 mod recorded_base;
 mod request;
+mod run_lock;
 mod working_tree;
 mod workspace;
 

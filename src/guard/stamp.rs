@@ -140,16 +140,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use cargo_metadata::PackageId;
-
     use super::super::fixture::set_mtime;
     use super::*;
-
-    fn id(name: &str) -> PackageId {
-        PackageId {
-            repr: name.to_owned(),
-        }
-    }
 
     fn members() -> Vec<Member> {
         vec![
@@ -176,10 +168,17 @@ mod tests {
 
         assert_eq!(
             stamped.packages,
-            BTreeSet::from([id("app"), id("leaf"), id("root")])
+            BTreeSet::from([
+                workspace::package_id("app"),
+                workspace::package_id("leaf"),
+                workspace::package_id("root")
+            ])
         );
         assert!(!stamped.whole_tree);
-        assert!(stamped.covers(&id("leaf")) && !stamped.covers(&id("other")));
+        assert!(
+            stamped.covers(&workspace::package_id("leaf"))
+                && !stamped.covers(&workspace::package_id("other"))
+        );
     }
 
     #[test]
@@ -187,7 +186,10 @@ mod tests {
         let state = recorded(&[], &["/ws/crates/leaf/old.rs"]);
         let stamped = Stamped::decide(&state, &members());
 
-        assert_eq!(stamped.packages, BTreeSet::from([id("leaf")]));
+        assert_eq!(
+            stamped.packages,
+            BTreeSet::from([workspace::package_id("leaf")])
+        );
     }
 
     #[test]
@@ -195,7 +197,7 @@ mod tests {
         let state = recorded(&["/elsewhere/data.txt"], &[]);
         let stamped = Stamped::decide(&state, &members());
 
-        assert!(stamped.whole_tree && stamped.covers(&id("leaf")));
+        assert!(stamped.whole_tree && stamped.covers(&workspace::package_id("leaf")));
     }
 
     #[test]
@@ -235,7 +237,7 @@ mod tests {
         }
 
         let stamped = Stamped {
-            packages: BTreeSet::from([id("root")]),
+            packages: BTreeSet::from([workspace::package_id("root")]),
             whole_tree: false,
         };
         let members = [

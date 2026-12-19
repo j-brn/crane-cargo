@@ -129,28 +129,39 @@ pub(crate) struct ClippyArgs {
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum Invocation {
     /// Run cargo nextest and the doctests through crane.
-    #[command(after_help = "Every other argument goes to cargo nextest.")]
+    #[command(
+        name = Subcommand::Test.name(),
+        after_help = "Every other argument goes to cargo nextest."
+    )]
     Test(TestArgs),
     /// Build through crane and copy the binaries into the target directory.
-    #[command(after_help = "Every other argument goes to cargo build.")]
+    #[command(
+        name = Subcommand::Build.name(),
+        after_help = "Every other argument goes to cargo build."
+    )]
     Build(BasedArgs),
     /// Run cargo clippy through crane.
-    #[command(after_help = "Every other argument goes to cargo clippy.")]
+    #[command(
+        name = Subcommand::Clippy.name(),
+        after_help = "Every other argument goes to cargo clippy."
+    )]
     Clippy(ClippyArgs),
     /// Build the documentation through crane and copy it into the target directory.
     #[command(
+        name = Subcommand::Doc.name(),
         after_help = "Every other argument goes to cargo doc. Dependencies are never documented.\n\
                       The documentation is written to <target>/doc."
     )]
     Doc(CallArgs),
     /// Run cargo llvm-cov through crane and copy the reports into the target directory.
     #[command(
-        name = "llvm-cov",
+        name = Subcommand::LlvmCov.name(),
         after_help = format!("Every other argument goes to cargo llvm-cov; a leading nextest runs the tests with cargo nextest.\nThe reports are written to <target>/{}.", llvm_cov_reports())
     )]
     LlvmCov(CallArgs),
     /// Run cargo tarpaulin through crane and copy the reports into the target directory.
     #[command(
+        name = Subcommand::Tarpaulin.name(),
         after_help = format!("Every other argument goes to cargo tarpaulin. It runs on x86_64-linux only.\nThe reports are written to <target>/{}.", tarpaulin_reports())
     )]
     Tarpaulin(CallArgs),

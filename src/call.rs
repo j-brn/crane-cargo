@@ -1,10 +1,9 @@
 //! The sequence of one call: plan, build and what follows the runs.
 
 use std::env;
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::after_run::AfterRun;
 use crate::base_choice::{self, Chosen};
@@ -15,6 +14,7 @@ use crate::install;
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::request::{Base, Request, Subcommand};
+use crate::run_lock;
 use crate::working_tree::{self, WorkingTree};
 use crate::workspace::Workspace;
 
@@ -250,7 +250,7 @@ impl Call {
 
         // Testing again under the lock lets a call that waited for another call
         // of the same run report its output instead of building it without a log.
-        let _locks = nix::lock(&plan.runs)?;
+        let _locks = run_lock::lock(&plan.runs)?;
         let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
             .runs
             .iter()
@@ -275,10 +275,9 @@ impl Call {
 
     fn install_binaries(&self, plan: &Plan) -> Result<()> {
         let target = &self.workspace.target_directory;
-        let destination = target.join(&plan.profile_dir);
 
         for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
-            for installed in install::binaries(&output, &destination, target)? {
+            for installed in install::binaries(&output, &plan.profile_dir, target)? {
                 println!("installed {}", printable(&installed.display().to_string()));
             }
         }
@@ -298,20 +297,12 @@ impl Call {
         let [output] = outputs.as_slice() else {
             bail!("the plan has {} runs, expected one", outputs.len());
         };
-        let installed = install::directory(
-            &from.map_or_else(|| output.clone(), |from| output.join(from)),
-            &target.join(to),
-            target,
-        )?;
+        let installed = install::directory(output, from, to, target)?;
 
         println!("installed {}", printable(&installed.display().to_string()));
 
         if let Some(file) = print {
-            let summary = installed.join(file);
-            let text = fs::read_to_string(&summary)
-                .with_context(|| format!("cannot read {}", summary.display()))?;
-
-            for line in text.lines() {
+            for line in install::read(&installed, file)?.lines() {
                 println!("{}", printable(line));
             }
         }

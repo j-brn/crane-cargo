@@ -28,11 +28,15 @@ impl Member {
 
     #[cfg(test)]
     pub(crate) fn fixture(name: &str, dir: impl Into<PathBuf>, has_library: bool) -> Self {
-        let id = PackageId {
-            repr: name.to_owned(),
-        };
+        Self::new(package_id(name), name, dir.into(), has_library)
+    }
+}
 
-        Self::new(id, name, dir.into(), has_library)
+/// A package id whose text is `repr`.
+#[cfg(test)]
+pub(crate) fn package_id(repr: &str) -> PackageId {
+    PackageId {
+        repr: repr.to_owned(),
     }
 }
 

@@ -9,8 +9,9 @@ use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
 /// Copies the regular files of the real directories `bin` and `lib` in the
-/// build output `output` into `destination` and returns the copies. The
-/// destination must resolve to a place inside `target_directory`.
+/// build output `output` into the profile directory `profile_dir` of
+/// `target_directory` and returns the copies. The profile directory must
+/// resolve to a place inside the target directory.
 ///
 /// # Errors
 ///
@@ -18,10 +19,12 @@ use walkdir::WalkDir;
 /// cannot be read or a file cannot be copied.
 pub(crate) fn binaries(
     output: &Path,
-    destination: &Path,
+    profile_dir: &str,
     target_directory: &Path,
 ) -> Result<Vec<PathBuf>> {
-    fs::create_dir_all(destination)
+    let destination = target_directory.join(profile_dir);
+
+    fs::create_dir_all(&destination)
         .with_context(|| format!("cannot create {}", destination.display()))?;
     let destination = inside(&destination.canonicalize()?, target_directory)?;
     let mut installed = Vec::new();
@@ -50,10 +53,11 @@ pub(crate) fn binaries(
     Ok(installed)
 }
 
-/// Replaces `destination` with a copy of the directory `source` and returns
-/// the destination. Only regular files are copied; symbolic links in the
-/// source are skipped. The destination must resolve to a place inside
-/// `target_directory`, and it must not be a symbolic link.
+/// Replaces `to` in `target_directory` with a copy of the directory `from` in
+/// the build output `output`, or of the whole output when `from` is `None`,
+/// and returns the copy. Only regular files are copied; symbolic links in the
+/// source are skipped. The copy must resolve to a place inside the target
+/// directory, and `to` must not be a symbolic link.
 ///
 /// # Errors
 ///
@@ -61,10 +65,13 @@ pub(crate) fn binaries(
 /// directory, the source cannot be read, or the old destination cannot be
 /// replaced. A failed copy leaves the old destination in place.
 pub(crate) fn directory(
-    source: &Path,
-    destination: &Path,
+    output: &Path,
+    from: Option<&str>,
+    to: &str,
     target_directory: &Path,
 ) -> Result<PathBuf> {
+    let source = from.map_or_else(|| output.to_path_buf(), |from| output.join(from));
+    let destination = target_directory.join(to);
     let name = destination
         .file_name()
         .context("the destination has a name")?;
@@ -73,7 +80,7 @@ pub(crate) fn directory(
         .context("the destination has a parent directory")?;
     fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
     let destination = inside(&parent.canonicalize()?.join(name), target_directory)?;
-    if !fs::symlink_metadata(source).is_ok_and(|meta| meta.is_dir()) {
+    if !fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_dir()) {
         bail!("{} is not a directory", source.display());
     }
 
@@ -93,7 +100,7 @@ pub(crate) fn directory(
     )?;
     remove(&temporary)?;
 
-    if let Err(error) = copy_tree(source, &temporary) {
+    if let Err(error) = copy_tree(&source, &temporary) {
         // The copy's error is the one worth reporting.
         let _ = fs::remove_dir_all(&temporary);
 
@@ -105,6 +112,17 @@ pub(crate) fn directory(
         .with_context(|| format!("cannot move {} into place", temporary.display()))?;
 
     Ok(destination)
+}
+
+/// Reads the file `file` of the copy `installed`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read.
+pub(crate) fn read(installed: &Path, file: &str) -> Result<String> {
+    let path = installed.join(file);
+
+    fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -165,7 +183,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
-    use super::{binaries, directory};
+    use super::{binaries, directory, read};
 
     struct Setup {
         output: tempfile::TempDir,
@@ -193,8 +211,7 @@ mod tests {
         let setup = setup();
         let destination = setup.target.path().join("debug");
 
-        let copies =
-            binaries(setup.output.path(), &destination, setup.target.path()).expect("install");
+        let copies = binaries(setup.output.path(), "debug", setup.target.path()).expect("install");
 
         assert_eq!(copies.len(), 2);
         assert_eq!(
@@ -221,12 +238,12 @@ mod tests {
     fn replaces_read_only_copies_of_an_earlier_call() {
         let setup = setup();
         let destination = setup.target.path().join("debug");
-        binaries(setup.output.path(), &destination, setup.target.path()).expect("first");
+        binaries(setup.output.path(), "debug", setup.target.path()).expect("first");
         fs::set_permissions(destination.join("tool"), fs::Permissions::from_mode(0o555))
             .expect("read-only copy");
         fs::write(setup.output.path().join("bin/tool"), "two").expect("new source");
 
-        binaries(setup.output.path(), &destination, setup.target.path()).expect("second");
+        binaries(setup.output.path(), "debug", setup.target.path()).expect("second");
 
         assert_eq!(
             fs::read_to_string(destination.join("tool")).expect("tool"),
@@ -245,7 +262,7 @@ mod tests {
         symlink(elsewhere.path(), output.join("lib")).expect("dir link");
         let destination = setup.target.path().join("debug");
 
-        let copies = binaries(output, &destination, setup.target.path()).expect("install");
+        let copies = binaries(output, "debug", setup.target.path()).expect("install");
 
         assert_eq!(
             copies,
@@ -263,7 +280,7 @@ mod tests {
         symlink(outside.path(), &destination).expect("link out");
 
         let error =
-            binaries(setup.output.path(), &destination, setup.target.path()).expect_err("refused");
+            binaries(setup.output.path(), "debug", setup.target.path()).expect_err("refused");
 
         assert!(error.to_string().contains("outside the target directory"));
         assert!(!outside.path().join("tool").exists());
@@ -300,7 +317,13 @@ mod tests {
         )
         .expect("read-only copy");
 
-        let installed = directory(&source, &destination, setup.target.path()).expect("copy");
+        let installed = directory(
+            setup.output.path(),
+            Some("rendered"),
+            "doc",
+            setup.target.path(),
+        )
+        .expect("copy");
 
         assert_eq!(installed, destination.canonicalize().expect("destination"));
         assert_eq!(
@@ -323,20 +346,32 @@ mod tests {
             0o200
         );
 
-        directory(&source, &destination, setup.target.path()).expect("second copy");
+        directory(
+            setup.output.path(),
+            Some("rendered"),
+            "doc",
+            setup.target.path(),
+        )
+        .expect("second copy");
     }
 
     #[test]
     fn directory_refuses_a_symlinked_destination_and_leaves_it_alone() {
         let setup = setup();
-        let source = documentation(setup.output.path());
+        documentation(setup.output.path());
         let inside = setup.target.path().join("real");
         fs::create_dir_all(&inside).expect("real directory");
         fs::write(inside.join("keep"), "k").expect("keep");
         let destination = setup.target.path().join("doc");
         symlink(&inside, &destination).expect("link");
 
-        let error = directory(&source, &destination, setup.target.path()).expect_err("refused");
+        let error = directory(
+            setup.output.path(),
+            Some("rendered"),
+            "doc",
+            setup.target.path(),
+        )
+        .expect_err("refused");
 
         assert!(error.to_string().contains("is a symbolic link"));
         assert!(inside.join("keep").exists());
@@ -352,13 +387,18 @@ mod tests {
     #[test]
     fn directory_refuses_a_destination_outside_the_target_directory() {
         let setup = setup();
-        let source = documentation(setup.output.path());
+        documentation(setup.output.path());
         let outside = tempfile::tempdir().expect("temp dir");
         let parent = setup.target.path().join("out");
         symlink(outside.path(), &parent).expect("link out");
 
-        let error =
-            directory(&source, &parent.join("doc"), setup.target.path()).expect_err("refused");
+        let error = directory(
+            setup.output.path(),
+            Some("rendered"),
+            "out/doc",
+            setup.target.path(),
+        )
+        .expect_err("refused");
 
         assert!(error.to_string().contains("outside the target directory"));
         assert!(!outside.path().join("doc").exists());
@@ -367,11 +407,17 @@ mod tests {
     #[test]
     fn directory_replaces_a_destination_that_is_a_file() {
         let setup = setup();
-        let source = documentation(setup.output.path());
+        documentation(setup.output.path());
         let destination = setup.target.path().join("doc");
         fs::write(&destination, "file").expect("file");
 
-        directory(&source, &destination, setup.target.path()).expect("copy");
+        directory(
+            setup.output.path(),
+            Some("rendered"),
+            "doc",
+            setup.target.path(),
+        )
+        .expect("copy");
 
         assert_eq!(
             fs::read_to_string(destination.join("crate/index.html")).expect("index"),
@@ -392,7 +438,12 @@ mod tests {
         fs::create_dir_all(&destination).expect("old tree");
         fs::write(destination.join("old.html"), "old").expect("old");
 
-        let result = directory(&source, &destination, setup.target.path());
+        let result = directory(
+            setup.output.path(),
+            Some("rendered"),
+            "doc",
+            setup.target.path(),
+        );
 
         assert!(result.is_err());
         assert_eq!(
@@ -405,15 +456,26 @@ mod tests {
     #[test]
     fn directory_fails_on_a_missing_source() {
         let setup = setup();
-        let destination = setup.target.path().join("doc");
 
         assert!(
             directory(
-                &setup.output.path().join("none"),
-                &destination,
+                setup.output.path(),
+                Some("none"),
+                "doc",
                 setup.target.path()
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn directory_copies_the_whole_output_and_reads_a_file_of_the_copy() {
+        let setup = setup();
+
+        let installed =
+            directory(setup.output.path(), None, "report", setup.target.path()).expect("copy");
+
+        assert_eq!(read(&installed, "share/doc").expect("read"), "doc");
+        assert!(read(&installed, "missing").is_err());
     }
 }

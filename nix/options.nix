@@ -2,6 +2,7 @@
 { lib, ... }:
 let
   inherit (lib) mkOption types literalExpression;
+  defaults = import ./workspace-defaults.nix;
 in
 {
   /**
@@ -35,7 +36,7 @@ in
 
     sourceRoot = mkOption {
       type = types.str;
-      default = "";
+      default = defaults.sourceRoot;
       example = "rust";
       description = ''
         Where the root of `src` and `testSrc` lies in the repository, relative to its root; empty for the repository root.
@@ -45,7 +46,7 @@ in
 
     commonArgs = mkOption {
       type = types.attrsOf types.raw;
-      default = { };
+      default = defaults.commonArgs;
       description = ''
         Crane attributes for every builder.
         Its `cargoExtraArgs` is a shell fragment that follows `--locked` in the cargo builds; it may not contain `--locked`.
@@ -54,14 +55,14 @@ in
 
     checkArgs = mkOption {
       type = types.attrsOf types.raw;
-      default = { };
+      default = defaults.checkArgs;
       example = literalExpression ''{ RUST_LOG = "debug"; }'';
       description = "Crane attributes for the nextest, doctest, llvmCov and tarpaulin runs only, merged over `commonArgs`.";
     };
 
     defaultArgs = mkOption {
       type = types.attrsOf (types.listOf types.str);
-      default = { };
+      default = defaults.defaultArgs;
       example = literalExpression ''{ nextest = [ "--workspace" "--no-fail-fast" ]; }'';
       description = ''
         Per builder, the cargo arguments used when a call gives none.
@@ -80,7 +81,7 @@ in
 
     overrides = mkOption {
       type = types.attrsOf (types.attrsOf types.raw);
-      default = { };
+      default = defaults.overrides;
       example = literalExpression ''
         {
           llvmCov.LLVM_COV = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-cov";
@@ -95,7 +96,7 @@ in
 
     checkProfile = mkOption {
       type = types.strMatching "[A-Za-z0-9_-]+";
-      default = "dev";
+      default = defaults.checkProfile;
       example = "release";
       description = ''
         The cargo profile of the deps, clippy, testBuild, nextest and doctest checks and of the doc, llvmCov and tarpaulin optional checks.
@@ -105,7 +106,7 @@ in
 
     incremental = mkOption {
       type = types.bool;
-      default = true;
+      default = defaults.incremental;
       description = ''
         Compiles the workspace crates incrementally, so a run on a workspace base reuses the compiler's incremental state of the base and a small edit does not recompile its crate from scratch.
         It applies to the dev profile only; the dependency base is unaffected.
@@ -116,7 +117,7 @@ in
 
     advisory-db = mkOption {
       type = types.nullOr types.path;
-      default = null;
+      default = defaults.advisory-db;
       example = literalExpression "inputs.advisory-db";
       description = "The RustSec advisory database the audit check reads; only that check needs it.";
     };
