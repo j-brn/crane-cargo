@@ -57,6 +57,13 @@
           ${command}
           touch "$out"
         '';
+
+      ownDocs =
+        pkgs:
+        import ./nix/docs.nix {
+          inherit pkgs;
+          workspaceArguments = builtins.functionArgs self.lib.mkRustWorkspace;
+        };
     in
     {
       lib.mkRustWorkspace = import ./nix/workspace.nix {
@@ -69,6 +76,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           workspace = ownWorkspace pkgs;
+          docs = ownDocs pkgs;
         in
         {
           inherit (workspace) cli;
@@ -82,6 +90,8 @@
               "find . -name '*.nix' -print0 | xargs -0 nixfmt --check";
           statix = nixCheck pkgs "statix" pkgs.statix "statix check .";
           deadnix = nixCheck pkgs "deadnix" pkgs.deadnix "deadnix --fail .";
+          docs = docs.book;
+          docs-options = docs.optionNames;
         }
         // import ./tests/scenarios.nix {
           inherit
@@ -101,6 +111,7 @@
 
       packages = forAllSystems (system: {
         default = (ownWorkspace nixpkgs.legacyPackages.${system}).cli;
+        docs = (ownDocs nixpkgs.legacyPackages.${system}).book;
       });
 
       devShells = forAllSystems (

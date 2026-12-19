@@ -1,0 +1,8 @@
+[book]
+title = "crane-cargo"
+
+[build]
+create-missing = false
+
+[output.html]
+site-url = "/crane-cargo/"

@@ -3,18 +3,7 @@
 /**
   Builds the checks of a cargo workspace through the caller's `craneLib` and
   returns them with `plan` and `bases` for the crane-cargo command and the
-  command itself as `cli`. `optionalChecks` holds the doc, llvmCov, tarpaulin,
-  audit, deny and taploFmt checks, which a project adds to its flake checks
-  itself; tarpaulin is available on x86_64-linux only.
-
-  `commonArgs.cargoExtraArgs` is a shell fragment added after `--locked`, which the
-  library always passes. `overrides` is merged shallowly into the attributes of
-  each builder: an entry replaces the attribute of the same name. The selection
-  flags of `defaultArgs.testBuild` and `defaultArgs.nextest` should match, or
-  the nextest check recompiles the tests. `checkProfile` is the cargo profile of
-  the `deps`, `clippy`, `testBuild`, `nextest` and `doctest` checks and of the
-  doc, llvmCov and tarpaulin optional checks. `advisory-db` is the RustSec
-  advisory database the audit check reads; only that check needs it.
+  command itself as `cli`. `nix/options.nix` describes the arguments.
 */
 {
   craneLib,
