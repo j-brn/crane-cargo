@@ -15,3 +15,5 @@ pub(crate) use precondition::precondition;
 pub(crate) use record::record;
 pub(crate) use stamp::stamp;
 pub(crate) use verify::verify;
+
+const BASE_NONE_HINT: &str = "with crane-cargo, --base none runs without a workspace base";

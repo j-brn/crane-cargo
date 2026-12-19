@@ -12,10 +12,8 @@ cargo_metadata = "0.23"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-walkdir = "2"
-
-[dev-dependencies]
 tempfile = "3"
+walkdir = "2"
 
 [lints.clippy]
 too_many_lines = "warn"

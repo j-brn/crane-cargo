@@ -2,6 +2,7 @@
 //! Nix sandbox.
 
 mod after_run;
+mod base_choice;
 mod call;
 mod cargo_args;
 mod cli;
@@ -10,6 +11,7 @@ mod guard;
 mod install;
 mod nix;
 mod process;
+mod recorded_base;
 mod request;
 mod working_tree;
 mod workspace;

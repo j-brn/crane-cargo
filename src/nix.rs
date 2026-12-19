@@ -6,13 +6,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::process;
 use crate::request::{self, Request};
 
 /// A store derivation path: `/nix/store/<hash>-<name>.drv`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct Derivation(String);
 
@@ -186,6 +186,8 @@ pub(crate) struct Plan {
     pub(crate) notes: Vec<String>,
     pub(crate) profile_dir: String,
     pub(crate) source_entries: Vec<PathBuf>,
+    pub(crate) workspace_base: bool,
+    pub(crate) tree_base: Option<Derivation>,
 }
 
 /// Whether a build leaves a link to its output.
@@ -258,7 +260,8 @@ fn apply_expression(request: &Request) -> String {
     format!(
         "plan: let p = plan ({}); in {{ runs = map (r: r.drvPath) p.runs; \
          artifacts = if p.artifacts == null then null else p.artifacts.drvPath; \
-         inherit (p) notes profileDir sourceEntries; }}",
+         treeBase = if p.treeBase == null then null else p.treeBase.drvPath; \
+         inherit (p) notes profileDir sourceEntries workspaceBase; }}",
         request_expression(request)
     )
 }
@@ -333,6 +336,7 @@ mod tests {
         request_expression,
     };
     use crate::request::{Base, Request, Subcommand};
+    use crate::working_tree::Commit;
 
     fn request(cargo_args: Vec<String>) -> Request {
         Request {
@@ -342,7 +346,7 @@ mod tests {
             doctest_args: None,
             base: Some(Base {
                 flake: "git+file:///r?rev=1".into(),
-                revision: "1".into(),
+                revision: Commit::repeating('1'),
             }),
         }
     }
@@ -361,6 +365,8 @@ mod tests {
             notes: Vec::new(),
             profile_dir: "debug".into(),
             source_entries: vec!["src".into(), "Cargo.toml".into()],
+            workspace_base: false,
+            tree_base: None,
         }
     }
 
@@ -396,6 +402,7 @@ mod tests {
         assert!(expression.starts_with("plan: let p = plan (builtins.fromJSON \""));
         assert!(expression.contains("map (r: r.drvPath) p.runs"));
         assert!(expression.contains("if p.artifacts == null then null else p.artifacts.drvPath"));
+        assert!(expression.contains("if p.treeBase == null then null else p.treeBase.drvPath"));
     }
 
     #[test]
@@ -495,6 +502,8 @@ mod tests {
             "notes": [],
             "profileDir": "debug",
             "sourceEntries": [],
+            "workspaceBase": false,
+            "treeBase": null,
         }))
         .expect("a null artifacts field is accepted");
 
@@ -535,6 +544,8 @@ mod tests {
                 "notes": [],
                 "profileDir": "debug",
                 "sourceEntries": [],
+                "workspaceBase": false,
+                "treeBase": null,
             }))
         };
 

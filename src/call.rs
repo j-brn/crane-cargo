@@ -7,23 +7,24 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::after_run::AfterRun;
+use crate::base_choice::{self, Chosen};
 use crate::cargo_args::Parsed;
-use crate::cli::OwnFlags;
+use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
 use crate::install;
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
+use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::request::{Base, Request, Subcommand};
 use crate::working_tree::{self, WorkingTree};
 use crate::workspace::Workspace;
 
 struct Call {
     subcommand: Subcommand,
-    own: OwnFlags,
+    own: OwnFlags<Base>,
     parsed: Parsed,
     tree: WorkingTree,
     workspace: Workspace,
     system: String,
-    base: Option<Base>,
 }
 
 /// Runs `subcommand` with its own flags and the arguments for cargo.
@@ -45,33 +46,45 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
         parsed.default_package(&member.name);
     }
 
-    let base = resolve_base(&tree, own.base.as_deref())?;
+    let base = match own.base {
+        BaseFlag::Automatic => BaseFlag::Automatic,
+        BaseFlag::None => BaseFlag::None,
+        BaseFlag::Revision(revision) => BaseFlag::Revision(resolve_base(&tree, &revision)?),
+    };
     let call = Call {
         subcommand,
-        own,
+        own: OwnFlags {
+            base,
+            changed: own.changed,
+            rerun: own.rerun,
+            add_untracked: own.add_untracked,
+        },
         parsed,
         tree,
         workspace,
         system: nix::system()?,
-        base,
     };
-    let plan = call.plan_with_untracked()?;
+    let (request, chosen) = call.plan_with_untracked()?;
 
-    for note in &plan.notes {
+    for note in &chosen.plan.notes {
         eprintln!("note: {}", printable(note));
     }
 
-    call.execute(&plan)
+    call.execute(&request, chosen)
 }
 
-fn resolve_base(tree: &WorkingTree, revision: Option<&str>) -> Result<Option<Base>> {
-    let Some(revision) = revision else {
-        return Ok(None);
-    };
+fn resolve_base(tree: &WorkingTree, revision: &str) -> Result<Base> {
     let revision = tree.resolve(revision)?;
-    let flake = nix::flake_reference(&nix::resolved_url()?, &revision);
+    let flake = nix::flake_reference(&nix::resolved_url()?, revision.as_str());
 
-    Ok(Some(Base { flake, revision }))
+    Ok(Base { flake, revision })
+}
+
+fn changed_revision(base: &BaseFlag<Base>) -> &str {
+    match base {
+        BaseFlag::Revision(base) => base.revision.as_str(),
+        BaseFlag::Automatic | BaseFlag::None => "HEAD",
+    }
 }
 
 fn printable(text: &str) -> String {
@@ -87,11 +100,12 @@ fn printable(text: &str) -> String {
 }
 
 impl Call {
-    fn plan_with_untracked(&self) -> Result<Plan> {
-        let plan = self.plan()?;
-        let untracked = working_tree::seen_by_build(&self.tree.untracked()?, &plan.source_entries);
+    fn plan_with_untracked(&self) -> Result<(Request, Chosen)> {
+        let planned = self.plan()?;
+        let untracked =
+            working_tree::seen_by_build(&self.tree.untracked()?, &planned.1.plan.source_entries);
         if untracked.is_empty() {
-            return Ok(plan);
+            return Ok(planned);
         }
 
         if !self.own.add_untracked {
@@ -111,7 +125,17 @@ impl Call {
         self.plan()
     }
 
-    fn plan(&self) -> Result<Plan> {
+    fn plan(&self) -> Result<(Request, Chosen)> {
+        let (request, mut notes) = self.request()?;
+        let mut chosen = self.choose(&request)?;
+
+        notes.append(&mut chosen.plan.notes);
+        chosen.plan.notes = notes;
+
+        Ok((request, chosen))
+    }
+
+    fn request(&self) -> Result<(Request, Vec<String>)> {
         let mut parsed = self.parsed.clone();
         let mut notes = Vec::new();
 
@@ -137,39 +161,48 @@ impl Call {
                 _,
             ) => None,
         };
-        let mut request = Request {
+        let request = Request {
             subcommand: self.subcommand,
             profile: parsed.profile,
             cargo_args: parsed.cargo_args,
             doctest_args,
-            base: self.base.clone(),
+            base: None,
         };
 
-        let mut plan = match Plan::evaluate(&self.system, &request) {
-            Err(error) if request.base.is_some() => {
-                let reason = error.to_string();
-                let last = reason.lines().rfind(|line| !line.trim().is_empty());
-                notes.push(format!(
-                    "the workspace base is unavailable ({}); using the dependency base",
-                    last.unwrap_or_default().trim()
-                ));
-                request.base = None;
+        Ok((request, notes))
+    }
 
-                Plan::evaluate(&self.system, &request)?
-            }
-            result => result?,
+    fn choose(&self, request: &Request) -> Result<Chosen> {
+        let evaluate = |base: Option<&Base>| self.evaluate(request, base);
+        let Some(kind) = BaseKind::of(self.subcommand) else {
+            return base_choice::without(evaluate);
         };
-        notes.append(&mut plan.notes);
-        plan.notes = notes;
+        let files = || -> Result<BaseFiles> {
+            Ok(BaseFiles::new(
+                &self.tree.crane_cargo_dir()?,
+                kind,
+                &request.profile,
+            ))
+        };
 
-        Ok(plan)
+        match &self.own.base {
+            BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files()?, base, evaluate),
+            BaseFlag::Automatic => base_choice::automatic(&self.tree, files()?, evaluate),
+            BaseFlag::None => base_choice::without(evaluate),
+        }
+    }
+
+    fn evaluate(&self, request: &Request, base: Option<&Base>) -> Result<Plan> {
+        let request = Request {
+            base: base.cloned(),
+            ..request.clone()
+        };
+
+        Plan::evaluate(&self.system, &request)
     }
 
     fn add_changed_filterset(&self, parsed: &mut Parsed) -> Result<()> {
-        let revision = self
-            .base
-            .as_ref()
-            .map_or("HEAD", |base| base.revision.as_str());
+        let revision = changed_revision(&self.own.base);
         let files = self.tree.changed_since(revision)?;
         if files.is_empty() {
             bail!("no files changed since {revision}");
@@ -185,16 +218,10 @@ impl Call {
         Ok(())
     }
 
-    fn execute(&self, plan: &Plan) -> Result<()> {
-        if let Some(artifacts) = &plan.artifacts {
-            let link = self.artifacts_link()?;
-
-            nix::build(
-                std::slice::from_ref(artifacts),
-                Mode::Build,
-                &OutLink::Root(link),
-            )?;
-        }
+    fn execute(&self, request: &Request, chosen: Chosen) -> Result<()> {
+        let chosen =
+            chosen.build_artifacts(&self.artifacts_link()?, |base| self.evaluate(request, base))?;
+        let plan = &chosen.plan;
 
         match AfterRun::of(self.subcommand) {
             AfterRun::CachedPass => self.run_cached(plan),
@@ -202,7 +229,11 @@ impl Call {
             AfterRun::Directory { from, to, print } => {
                 self.install_directory(plan, from, to, print)
             }
-        }
+        }?;
+
+        chosen.keep_tree_base();
+
+        Ok(())
     }
 
     fn artifacts_link(&self) -> Result<PathBuf> {
@@ -212,7 +243,7 @@ impl Call {
             self.parsed.profile
         );
 
-        Ok(self.tree.git_dir()?.join("crane-cargo").join(name))
+        Ok(self.tree.crane_cargo_dir()?.join(name))
     }
 
     fn run_cached(&self, plan: &Plan) -> Result<()> {
@@ -298,11 +329,27 @@ impl Call {
 
 #[cfg(test)]
 mod tests {
-    use super::printable;
+    use super::{changed_revision, printable};
+    use crate::cli::BaseFlag;
+    use crate::request::Base;
+    use crate::working_tree::Commit;
 
     #[test]
     fn control_characters_are_escaped() {
         assert_eq!(printable("a\u{1b}[31m\nb\tc"), "a\\u{1b}[31m\\nb\\tc");
         assert_eq!(printable("plain é"), "plain é");
+    }
+
+    #[test]
+    fn changed_sees_only_an_explicit_revision() {
+        let revision = Commit::repeating('a');
+        let base = BaseFlag::Revision(Base {
+            flake: "path:/x?rev=aaa".into(),
+            revision: revision.clone(),
+        });
+
+        assert_eq!(changed_revision(&base), revision.as_str());
+        assert_eq!(changed_revision(&BaseFlag::Automatic), "HEAD");
+        assert_eq!(changed_revision(&BaseFlag::None), "HEAD");
     }
 }

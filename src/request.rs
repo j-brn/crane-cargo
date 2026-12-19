@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::working_tree::Commit;
+
 /// The cargo action a call asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -33,11 +35,11 @@ impl Subcommand {
 pub(crate) struct Base {
     pub(crate) flake: String,
     #[serde(skip)]
-    pub(crate) revision: String,
+    pub(crate) revision: Commit,
 }
 
 /// What one call asks `plan` for.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Request {
     pub(crate) subcommand: Subcommand,
     pub(crate) profile: String,

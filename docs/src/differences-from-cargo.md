@@ -8,3 +8,12 @@
 - A missed `--fail-under-*` threshold fails the call and leaves no reports; the summary is in the build log.
 - `llvm-cov nextest` runs in the dev and release profiles only.
 - `--changed` on a clean tree is an error.
+- Without `--base`, the same command on the same tree may take another base, depending on what the Nix store holds.
+- On a dirty tree the command also evaluates the flake of its base revision, which costs time even when the result is cached.
+- On a clean tree, a call that runs on a workspace base is not the derivation `nix flake check` builds. On a recorded base older than `HEAD` it compiles what changed since that base and relies on the guard. `--base none` runs the check's derivation.
+- The recorded base moves to `HEAD` only when `nix flake check` or `test` without arguments has built the base at `HEAD` and a call on a clean tree follows, when the recorded base is rejected or gone, or with `--base HEAD`. Until then every call compiles what changed since the recorded base.
+- The first call on a dirty tree without a recorded base builds the whole workspace base at `HEAD`.
+- A base that failed to build is skipped, even when the failure was transient, until a base at the same revision is recorded, for example with `--base HEAD`, or another base fails to build.
+- After a branch switch, a rebase or an amend, a recorded base whose revision is no longer an ancestor of `HEAD` is not reused; the call takes the base at `HEAD` instead.
+- An uncommitted change to `flake.nix` or `flake.lock` rules out every workspace base until it is committed, and the committed flake is not evaluated.
+- An uncommitted change to `Cargo.lock` or the toolchain also rules out every workspace base until it is committed, but only after each base the call tries has been evaluated and rejected.

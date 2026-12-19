@@ -132,6 +132,38 @@ let
     assert lib.assertMsg (fails
       (defaultWorkspace.plan (request // { subcommand = "bench"; })).runs
     ) "an unknown subcommand is accepted";
+    assert lib.assertMsg (lib.all
+      (
+        subcommand:
+        (defaultWorkspace.plan (request // { inherit subcommand; })).treeBase.drvPath
+        == (defaultWorkspace.bases {
+          inherit subcommand;
+          profile = "dev";
+        }).drvPath
+      )
+      [
+        "test"
+        "build"
+        "clippy"
+      ]
+    ) "a subcommand with a workspace base does not offer its tree base";
+    assert lib.assertMsg (lib.all
+      (
+        subcommand:
+        let
+          planned = defaultWorkspace.plan (request // { inherit subcommand; });
+        in
+        planned.treeBase == null && !planned.workspaceBase
+      )
+      [
+        "doc"
+        "llvm-cov"
+        "tarpaulin"
+      ]
+    ) "a subcommand without a workspace base offers a tree base";
+    assert lib.assertMsg (
+      !(defaultWorkspace.plan request).workspaceBase
+    ) "a request without a base inherits a workspace base";
     pkgs.runCommand "plan-assertions" { } ''touch "$out"'';
 
   # The optional checks with the advisory database the audit check needs.
@@ -547,11 +579,15 @@ let
     }
   );
   onUnrecorded = testOn defaultWorkspace pkgs.hello;
+  onNullSource = testOn defaultWorkspace (testBase // { src = null; });
   onFlakeWithoutBases = testOn defaultWorkspace {
     flake = builtins.unsafeDiscardStringContext "path:${nixpkgs.outPath}?narHash=${nixpkgs.narHash}";
   };
   onSameSource = testOn defaultWorkspace testBase;
   onEditedTree = testOn (editedWorkspace incrementEdit { }) testBase;
+  onForeignOutPath = testOn (editedWorkspace incrementEdit { }) (
+    testBase // { inherit (pkgs.hello) outPath; }
+  );
   onOtherBuild = testOn defaultWorkspace (
     (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).bases {
       subcommand = "test";
@@ -562,23 +598,42 @@ let
 
   baseAssertions =
     assert lib.assertMsg (
-      onOtherDeps.artifacts.drvPath == depsPath && onOtherDeps.notes != [ ]
+      onOtherDeps.artifacts.drvPath == depsPath && onOtherDeps.notes != [ ] && !onOtherDeps.workspaceBase
     ) "a base on other dependencies is inherited";
     assert lib.assertMsg (
-      onUnrecorded.artifacts.drvPath == depsPath && onUnrecorded.notes != [ ]
+      onUnrecorded.artifacts.drvPath == depsPath
+      && onUnrecorded.notes != [ ]
+      && !onUnrecorded.workspaceBase
     ) "a base without its source and dependency base is inherited";
     assert lib.assertMsg (
-      onFlakeWithoutBases.artifacts.drvPath == depsPath && onFlakeWithoutBases.notes != [ ]
+      onNullSource.artifacts.drvPath == depsPath
+      && onNullSource.notes != [ ]
+      && !onNullSource.workspaceBase
+    ) "a base whose source is null is inherited";
+    assert lib.assertMsg (
+      onFlakeWithoutBases.artifacts.drvPath == depsPath
+      && onFlakeWithoutBases.notes != [ ]
+      && !onFlakeWithoutBases.workspaceBase
     ) "a flake without crane-cargo bases yields a base";
     assert lib.assertMsg (
       onSameSource.artifacts.drvPath == testBase.drvPath
+      && onSameSource.workspaceBase
       && !lib.elem "guard" (builtins.head onSameSource.runs).outputs
     ) "a run on a base of its own source is not plain";
     assert lib.assertMsg (
-      onEditedTree.artifacts.drvPath == testBase.drvPath && onEditedTree.notes == [ ]
+      onEditedTree.artifacts.drvPath == testBase.drvPath
+      && onEditedTree.notes == [ ]
+      && onEditedTree.workspaceBase
     ) "a base built the way the tree builds it, from another source, is inherited";
     assert lib.assertMsg (
-      onOtherBuild.artifacts.drvPath == depsPath && onOtherBuild.notes != [ ]
+      onForeignOutPath.workspaceBase
+      && onForeignOutPath.artifacts.outPath == testBase.outPath
+      && map (run: run.drvPath) onForeignOutPath.runs == map (run: run.drvPath) onEditedTree.runs
+    ) "a base whose outPath differs from its derivation hands the run that outPath";
+    assert lib.assertMsg (
+      onOtherBuild.artifacts.drvPath == depsPath
+      && onOtherBuild.notes != [ ]
+      && !onOtherBuild.workspaceBase
     ) "a base not built the way the tree builds it is not inherited";
     assert lib.assertMsg (fails (guardModule.checkGuard checks.nextest)
       .drvPath) "a run without the guard passes the guard assertion";

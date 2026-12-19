@@ -165,16 +165,15 @@ let
       craneLib.cargoTarpaulin
       (coverageArgs // builderArgs.craneArgs "tarpaulin" request);
 
-  bases =
-    { subcommand, profile }:
-    {
-      test = testBuild profile;
-      build = testBuild profile;
-      clippy = clippy (
-        defaultRequest profile // { base = baseModule.dependencyBase (deps profile) [ ]; }
-      );
-    }
-    .${subcommand};
+  basesOf = profile: {
+    test = testBuild profile;
+    build = testBuild profile;
+    clippy = clippy (
+      defaultRequest profile // { base = baseModule.dependencyBase (deps profile) [ ]; }
+    );
+  };
+
+  bases = { subcommand, profile }: (basesOf profile).${subcommand};
 
   sourceEntries = map (name: lib.optionalString (sourceRoot != "") "${sourceRoot}/" + name) (
     lib.attrNames (builtins.readDir src // builtins.readDir testSrc)
@@ -192,12 +191,15 @@ in
     `checkArgs` of the workspace reach the nextest, doctest, llvm-cov and
     tarpaulin runs but not the test build. `base` is null, a workspace base
     derivation or `{ flake = ref; }`; a run on a workspace base built from another
-    source carries the guard. doc, llvm-cov and tarpaulin ignore `base` and
-    `doctestArgs`. doc inherits the dependency base and writes `share/doc`;
-    llvm-cov writes `lcov.info`, `html/` and `summary.txt`, which name source
-    files relative to the workspace root, and fails without them when a
-    `--fail-under-*` or `--fail-uncovered-*` threshold is missed. tarpaulin
-    writes its cobertura XML and HTML reports into the output root.
+    source carries the guard. `workspaceBase` tells whether the runs inherit a
+    workspace base; `treeBase` is the working tree's own base derivation, as
+    `bases` gives it, or null for a subcommand without one. doc, llvm-cov and
+    tarpaulin ignore `base` and `doctestArgs`. doc inherits the dependency base
+    and writes `share/doc`; llvm-cov writes `lcov.info`, `html/` and
+    `summary.txt`, which name source files relative to the workspace root, and
+    fails without them when a `--fail-under-*` or `--fail-uncovered-*`
+    threshold is missed. tarpaulin writes its cobertura XML and HTML reports
+    into the output root.
   */
   plan =
     {
@@ -208,6 +210,7 @@ in
       base,
     }:
     let
+      hasBase = basesOf profile ? ${subcommand};
       named = baseModule.candidate { inherit base subcommand profile; };
       chosen = baseModule.chooseBase {
         treeDeps = deps profile;
@@ -271,6 +274,8 @@ in
       inherit (planned) runs artifacts notes;
       inherit sourceEntries;
       profileDir = builderArgs.profileDir profile;
+      workspaceBase = hasBase && chosen.source != null;
+      treeBase = if hasBase then bases { inherit subcommand profile; } else null;
     };
 
   /**

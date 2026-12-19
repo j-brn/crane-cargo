@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Artifact, BuildScript, Message, PackageId};
 
+use super::BASE_NONE_HINT;
 use super::build_script::ExecutedBuildScript;
 use super::dep_info::DepInfo;
 use super::normalize::normalize;
@@ -69,7 +70,7 @@ pub(crate) fn verify(state: &Path, messages: &Path, output: &Path) -> Result<()>
         }
 
         bail!(
-            "the guard found {} problems; the run did not compile every changed input",
+            "the guard found {} problems; the run did not compile every changed input; {BASE_NONE_HINT}",
             failures.len()
         );
     }

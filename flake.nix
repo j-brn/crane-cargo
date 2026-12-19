@@ -43,6 +43,7 @@
           craneLib = mkCraneLib pkgs;
           src = crateSource;
           commonArgs.strictDeps = true;
+          overrides.nextest.nativeBuildInputs = [ pkgs.git ];
         };
 
       nixSource = nixpkgs.lib.fileset.toSource {

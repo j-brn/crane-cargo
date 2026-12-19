@@ -6,6 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
+use super::BASE_NONE_HINT;
 use super::state::State;
 
 // 2000-01-01T00:00:00Z. crane archives artifacts with modification time 1, so a newer one was
@@ -43,7 +44,7 @@ pub(crate) fn precondition(state_dir: &Path) -> Result<()> {
         .collect();
 
     bail!(
-        "the inherited artifacts are not older than the stamped sources, so cargo's freshness cannot be trusted; {} files are too new: {}",
+        "the inherited artifacts are not older than the stamped sources, so cargo's freshness cannot be trusted; {} files are too new: {}; {BASE_NONE_HINT}",
         recent.len(),
         listed.join(", ")
     )

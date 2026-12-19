@@ -1,9 +1,9 @@
 # The command
 
 ```
-crane-cargo test   [--base <rev>] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
-crane-cargo clippy [--base <rev>] [--rerun] [--add-untracked] [cargo clippy args]
-crane-cargo build  [--base <rev>] [--add-untracked] [cargo build args]
+crane-cargo test   [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
+crane-cargo clippy [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
+crane-cargo build  [--base <rev>|none] [--add-untracked] [cargo build args]
 crane-cargo doc       [--add-untracked] [cargo doc args]
 crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
 crane-cargo tarpaulin [--add-untracked] [cargo tarpaulin args]
@@ -17,7 +17,7 @@ They go before the first cargo argument.
 
 | Flag | Effect |
 | --- | --- |
-| `--base <rev>` | Start from the compiled workspace of that revision instead of from the compiled dependencies. See [Bases and the guard](bases-and-the-guard.md). |
+| `--base <rev>` | Start from the compiled workspace of that revision. `--base none` starts from the compiled dependencies. Without the flag the command picks a workspace base itself. See [Bases and the guard](bases-and-the-guard.md). |
 | `--changed` | Test only the members changed since the `--base` revision, or since `HEAD`, and the members that depend on them. |
 | `--rerun` | Run again although the result is cached. |
 | `--add-untracked` | Run `git add -N` on untracked files the build may read. Without it the command refuses and lists them. |

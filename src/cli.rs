@@ -15,10 +15,33 @@ pub(crate) struct Cli {
     pub(crate) invocation: Invocation,
 }
 
+/// What `--base` asks for, with the revision as given or, once resolved, as
+/// its workspace base.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BaseFlag<R = String> {
+    /// No `--base`: the call picks a base itself.
+    #[default]
+    Automatic,
+    /// `--base none`: no workspace base.
+    None,
+    /// `--base <rev>`.
+    Revision(R),
+}
+
+impl From<Option<String>> for BaseFlag {
+    fn from(flag: Option<String>) -> Self {
+        match flag {
+            None => Self::Automatic,
+            Some(text) if text == "none" => Self::None,
+            Some(revision) => Self::Revision(revision),
+        }
+    }
+}
+
 /// The flags that belong to `crane-cargo` itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct OwnFlags {
-    pub(crate) base: Option<String>,
+pub(crate) struct OwnFlags<R = String> {
+    pub(crate) base: BaseFlag<R>,
     pub(crate) changed: bool,
     pub(crate) rerun: bool,
     pub(crate) add_untracked: bool,
@@ -58,7 +81,7 @@ impl CallArgs {
 /// The arguments of a subcommand that can inherit a base.
 #[derive(clap::Args, Debug)]
 pub(crate) struct BasedArgs {
-    /// Inherit the compiled workspace of this revision
+    /// Inherit the compiled workspace of this revision; none means no workspace base, and without the flag one is picked automatically
     #[arg(long, value_name = "rev", overrides_with = "base")]
     base: Option<String>,
     #[command(flatten)]
@@ -71,7 +94,7 @@ impl BasedArgs {
 
         (
             OwnFlags {
-                base: self.base,
+                base: BaseFlag::from(self.base),
                 ..own
             },
             tail,
@@ -226,7 +249,7 @@ pub(crate) enum GuardStep {
 mod tests {
     use clap::{CommandFactory, Parser};
 
-    use super::{Cli, OwnFlags, own_flag};
+    use super::{BaseFlag, Cli, OwnFlags, own_flag};
     use crate::request::Subcommand;
 
     #[test]
@@ -249,6 +272,21 @@ mod tests {
     }
 
     #[test]
+    fn base_none_and_an_absent_base_are_not_revisions() {
+        assert_eq!(
+            split(&["crane-cargo", "clippy", "--base", "none"]).1.base,
+            BaseFlag::None
+        );
+        assert_eq!(split(&["crane-cargo", "test"]).1.base, BaseFlag::Automatic);
+        assert_eq!(
+            split(&["crane-cargo", "build", "--base=refs/heads/none"])
+                .1
+                .base,
+            BaseFlag::Revision("refs/heads/none".into())
+        );
+    }
+
+    #[test]
     fn own_flags_before_the_cargo_arguments_parse() {
         let (subcommand, own, tail) = split(&[
             "crane-cargo",
@@ -266,7 +304,7 @@ mod tests {
         assert_eq!(
             own,
             OwnFlags {
-                base: Some("HEAD".into()),
+                base: BaseFlag::Revision("HEAD".into()),
                 changed: true,
                 rerun: true,
                 add_untracked: true,
@@ -279,7 +317,7 @@ mod tests {
     fn base_takes_an_equals_form() {
         let (_, own, tail) = split(&["crane-cargo", "build", "--base=abc", "--release"]);
 
-        assert_eq!(own.base.as_deref(), Some("abc"));
+        assert_eq!(own.base, BaseFlag::Revision("abc".into()));
         assert_eq!(tail, ["--release"]);
     }
 
@@ -294,7 +332,7 @@ mod tests {
         assert!(own.rerun && own.changed);
 
         let (_, own, _) = split(&["crane-cargo", "test", "--base", "a", "--base=b"]);
-        assert_eq!(own.base.as_deref(), Some("b"));
+        assert_eq!(own.base, BaseFlag::Revision("b".into()));
 
         let (_, own, _) = split(&["crane-cargo", "build", "--add-untracked", "--add-untracked"]);
         assert!(own.add_untracked);
