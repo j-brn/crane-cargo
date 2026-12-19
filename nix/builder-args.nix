@@ -4,6 +4,7 @@
   commonArgs,
   defaultArgs,
   overrides,
+  incremental,
 }:
 let
   builders = [
@@ -98,6 +99,22 @@ let
   # crane passes no profile flag for an empty CARGO_PROFILE, so each cargo command
   # picks its own default for dev, as native cargo does (the test profile for tests).
   craneProfile = profile: if profile == "dev" then "" else profile;
+
+  # The dependency base holds registry crates only, which do not use incremental state,
+  # and the coverage runs and doc inherit no workspace base.
+  incrementalBuilders = [
+    "package"
+    "clippy"
+    "testBuild"
+    "nextest"
+    "doctest"
+  ];
+
+  incrementalAttrs =
+    builder: profile:
+    lib.optionalAttrs (incremental && profile == "dev" && lib.elem builder incrementalBuilders) {
+      CARGO_BUILD_INCREMENTAL = "true";
+    };
 
   builderOverrides =
     builder:
@@ -340,6 +357,8 @@ in
     out the flags that only the reports read; see `llvmCovReportArgs`.
     The doc builder always passes `--no-deps` and drops it from the arguments,
     before it decides whether the default arguments apply.
+    With `incremental` set, the dev profile builds the builders in `incrementalBuilders`
+    incrementally.
   */
   craneArgs =
     builder:
@@ -348,6 +367,7 @@ in
     // {
       CARGO_PROFILE = craneProfile (checkedProfile profile);
     }
+    // incrementalAttrs builder profile
     // builderOverrides builder;
 
   /**

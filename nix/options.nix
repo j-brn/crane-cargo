@@ -103,6 +103,17 @@ in
       '';
     };
 
+    incremental = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Compiles the workspace crates incrementally, so a run on a workspace base reuses the compiler's incremental state of the base and a small edit does not recompile its crate from scratch.
+        It applies to the dev profile only; the dependency base is unaffected.
+        In the dev profile it replaces a `CARGO_BUILD_INCREMENTAL` set through `commonArgs`, and `overrides.<builder>` still has the last word.
+        The cost is larger test build artifacts.
+      '';
+    };
+
     advisory-db = mkOption {
       type = types.nullOr types.path;
       default = null;

@@ -15,6 +15,7 @@
   defaultArgs ? { },
   overrides ? { },
   checkProfile ? "dev",
+  incremental ? true,
   advisory-db ? null,
 }:
 let
@@ -34,6 +35,7 @@ let
       commonArgs
       defaultArgs
       overrides
+      incremental
       ;
   };
   planned = import ./plan.nix {
