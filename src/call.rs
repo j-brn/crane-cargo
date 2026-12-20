@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::after_run::AfterRun;
 use crate::base_choice::{self, Chosen};
-use crate::cargo_args::Parsed;
+use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
 use crate::install;
@@ -30,13 +30,23 @@ struct Call {
 }
 
 /// Runs `subcommand` with its own flags and the arguments for cargo, or hands
-/// the call to the real cargo outside a crane-cargo project.
+/// the call to the real cargo: when invoked as `cargo` with a rejected
+/// argument, before looking for a project, and outside a crane-cargo project
+/// under both names, whatever the arguments.
 ///
 /// # Errors
 ///
-/// Fails when the arguments are rejected, an untracked source file is not
-/// added, or a command it relies on fails.
+/// Fails when the arguments are rejected in a crane-cargo project, an
+/// untracked source file is not added, or a command it relies on fails.
 pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Result<()> {
+    let parsed = Parsed::parse(subcommand, args);
+
+    if let Err(error) = &parsed
+        && error.is::<Rejected>()
+    {
+        real_cargo::hand_over(Reason::RejectedArguments)?;
+    }
+
     let Some(Project {
         tree,
         flake_dir,
@@ -45,8 +55,8 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
     else {
         return real_cargo::hand_over(Reason::NotAProject);
     };
+    let mut parsed = parsed?;
     let workspace = Workspace::load(Path::new("."))?;
-    let mut parsed = Parsed::parse(subcommand, args)?;
 
     if let Some(member) = workspace.member_at(&env::current_dir()?) {
         parsed.default_package(&member.name);

@@ -195,6 +195,16 @@ pub(crate) fn real_cargo() -> OsString {
         .expect("CRANE_CARGO_REAL_CARGO names the real cargo, as in the dev shell")
 }
 
+/// The directories of the inherited `PATH`, without those that hold one of
+/// `programs`.
+pub(crate) fn path_without(programs: &[&str]) -> Vec<PathBuf> {
+    let inherited = env::var_os("PATH").unwrap_or_default();
+
+    env::split_paths(&inherited)
+        .filter(|dir| !programs.iter().any(|program| dir.join(program).exists()))
+        .collect()
+}
+
 /// Calls crane-cargo in `directory` under the name `cargo`: through a symlink
 /// named `cargo` in a temporary directory that comes first on `PATH`, with
 /// every other directory that holds a `cargo` left off `PATH`. `real_cargo`
@@ -204,14 +214,27 @@ pub(crate) fn call_as_cargo_in(
     args: &[&str],
     real_cargo: Option<&OsStr>,
 ) -> Outcome {
+    call_as_cargo_without_in(directory, args, real_cargo, &[])
+}
+
+/// Calls crane-cargo as [`call_as_cargo_in`] does, and also leaves every
+/// directory that holds one of `programs` off `PATH`.
+pub(crate) fn call_as_cargo_without_in(
+    directory: &Path,
+    args: &[&str],
+    real_cargo: Option<&OsStr>,
+    programs: &[&str],
+) -> Outcome {
     let names = tempfile::tempdir().expect("temporary directory");
     let cargo = names.path().join("cargo");
     unix_fs::symlink(BINARY, &cargo).expect("create link");
 
-    let inherited = env::var_os("PATH").unwrap_or_default();
-    let others = env::split_paths(&inherited).filter(|dir| !dir.join("cargo").exists());
-    let path = env::join_paths(iter::once(names.path().to_path_buf()).chain(others))
-        .expect("PATH entries join");
+    let left_off: Vec<&str> = iter::once("cargo")
+        .chain(programs.iter().copied())
+        .collect();
+    let path =
+        env::join_paths(iter::once(names.path().to_path_buf()).chain(path_without(&left_off)))
+            .expect("PATH entries join");
     let mut command = Command::new(&cargo);
     command.env("PATH", path);
 

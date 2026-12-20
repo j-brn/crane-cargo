@@ -5,4 +5,5 @@ mod flag;
 mod parsed;
 mod selection;
 
+pub(crate) use flag::Rejected;
 pub(crate) use parsed::Parsed;

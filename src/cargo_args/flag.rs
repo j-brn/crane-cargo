@@ -1,10 +1,43 @@
-//! The class of a cargo flag, the flags each subcommand rejects, and how a
-//! token splits into the flag and an attached value.
+//! The class of a cargo flag, the flags each subcommand rejects with
+//! [`Rejected`], and how a token splits into the flag and an attached value.
+
+use std::{error, fmt};
 
 use anyhow::{Result, bail};
 
 use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
 use crate::request::Subcommand;
+
+const UNSTABLE: &str = "unstable cargo flags are not supported";
+
+/// A cargo argument this program rejects, and why. Invoked as `cargo`, such a
+/// call goes to the real cargo.
+#[derive(Debug)]
+pub(crate) struct Rejected {
+    argument: String,
+    reason: String,
+}
+
+impl Rejected {
+    pub(super) fn new(argument: &str, reason: &str) -> Self {
+        Self {
+            argument: argument.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Rejected {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} is not supported: {}",
+            self.argument, self.reason
+        )
+    }
+}
+
+impl error::Error for Rejected {}
 
 #[derive(Clone, Copy)]
 pub(super) enum Class {
@@ -19,6 +52,7 @@ pub(super) enum Class {
     NarrowValue,
     NarrowBare,
     PassValue,
+    Locked,
     Other,
 }
 
@@ -38,7 +72,7 @@ impl Class {
 
     pub(super) fn from_flag(subcommand: Subcommand, name: &str) -> Result<Self> {
         if let Some(reason) = subcommand_rejection(subcommand, name) {
-            bail!("{name} is not supported: {reason}");
+            bail!(Rejected::new(name, &reason));
         }
 
         let group = CLASSES.iter().find(|group| {
@@ -48,7 +82,7 @@ impl Class {
 
         match (group, rejection(name)) {
             (Some(group), _) => Ok(group.class),
-            (None, Some(reason)) => bail!("{name} is not supported: {reason}"),
+            (None, Some(reason)) => bail!(Rejected::new(name, reason)),
             (None, None) => Ok(Self::Other),
         }
     }
@@ -71,17 +105,25 @@ const CLASSES: &[Group] = &[
         subcommands: &[Subcommand::Test, Subcommand::LlvmCov],
         class: Class::PassValue,
         names: &[
-            "--cargo-message-format",
-            "-R",
             "--platform-filter",
             "--flaky-result",
-            "--debugger",
-            "--tracer",
             "--stress-count",
             "--stress-duration",
             "--show-progress",
             "--max-progress-running",
+            "--config-file",
+            "-P",
+        ],
+    },
+    Group {
+        subcommands: &[Subcommand::LlvmCov],
+        class: Class::PassValue,
+        names: &[
+            "--cargo-message-format",
             "--message-format-version",
+            "-R",
+            "--debugger",
+            "--tracer",
             "--archive-file",
             "--archive-format",
             "--extract-to",
@@ -90,16 +132,8 @@ const CLASSES: &[Group] = &[
             "--binaries-metadata",
             "--target-dir-remap",
             "--build-dir-remap",
-            "--config-file",
             "--user-config-file",
             "--tool-config-file",
-            "-P",
-        ],
-    },
-    Group {
-        subcommands: &[Subcommand::LlvmCov],
-        class: Class::PassValue,
-        names: &[
             "--exclude-from-test",
             "--exclude-from-report",
             "--dep-coverage",
@@ -113,6 +147,11 @@ const CLASSES: &[Group] = &[
             "--fail-uncovered-regions",
             "--fail-uncovered-functions",
         ],
+    },
+    Group {
+        subcommands: &[],
+        class: Class::Locked,
+        names: &["--locked"],
     },
     Group {
         subcommands: &[],
@@ -190,7 +229,38 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
     const NEEDS_TESTS: &str = "the reports need the tests to run";
 
     let reason = match (subcommand, name) {
+        (Subcommand::Test, "--doc") => "doctests run only as part of a whole-workspace test",
+        (Subcommand::Test, "--no-run") => "the test binaries stay in the sandbox",
+        (Subcommand::Test, "-q" | "--quiet" | "-vv") => "nextest does not take it",
+        (Subcommand::Test, "--cargo-message-format" | "--message-format-version") => {
+            "the messages stay in the sandbox log"
+        }
+        (Subcommand::Test, "-R") => "the recorded test runs are outside the sandbox",
+        (Subcommand::Test, "--debugger" | "--tracer") => {
+            "the sandbox holds no debugger or tracer and no terminal"
+        }
+        (
+            Subcommand::Test,
+            "--archive-file"
+            | "--archive-format"
+            | "--extract-to"
+            | "--extract-overwrite"
+            | "--persist-extract-tempdir"
+            | "--cargo-metadata"
+            | "--workspace-remap"
+            | "--binaries-metadata"
+            | "--target-dir-remap"
+            | "--build-dir-remap",
+        ) => "the sandbox builds the tests from source",
+        (Subcommand::Test, "--user-config-file" | "--tool-config-file") => {
+            "the sandbox sees no configuration outside the workspace"
+        }
+        (Subcommand::Clippy, "--fix") => "the fixes would stay in the sandbox",
+        (Subcommand::Clippy, "--explain" | "-V" | "--version") => {
+            "it prints and exits without linting"
+        }
         (Subcommand::Doc, "--open") => "the documentation is written to target/doc",
+        (Subcommand::Doc, "--output-format") => UNSTABLE,
         (
             Subcommand::LlvmCov,
             "--open" | "--output-path" | "--output-dir" | "--no-report" | "--html" | "--lcov"
@@ -221,14 +291,15 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
 
 fn rejection(name: &str) -> Option<&'static str> {
     match name {
-        "--locked" => Some("the sandbox always runs with --locked"),
         "--message-format" => Some("crane sets cargo's message format"),
         "--cargo-profile" => Some("use --profile or --release"),
         "--target-dir" => Some("the sandbox owns the target directory"),
-        "--manifest-path" => Some("the sandbox runs on the workspace root"),
+        "--artifact-dir" => Some("the artifacts stay in the sandbox"),
+        "--timings" => Some("the timing report stays in the sandbox"),
+        "--manifest-path" | "-m" => Some("the sandbox runs on the workspace root"),
         "--config" => Some("the sandbox sees no cargo configuration"),
         "--target" => Some("cross compilation is not supported"),
-        "-Z" => Some("unstable cargo flags are not supported"),
+        "-Z" | "--unit-graph" => Some(UNSTABLE),
         _ => None,
     }
 }
@@ -265,8 +336,96 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::{env, fs};
 
-    use super::{CLASSES, Class, split};
+    use super::{CLASSES, Class, Rejected, split};
     use crate::request::Subcommand;
+
+    #[test]
+    fn flags_without_an_effect_outside_the_sandbox_are_rejected() {
+        let everywhere = [
+            "--artifact-dir",
+            "--timings",
+            "--unit-graph",
+            "-m",
+            "--manifest-path",
+            "--target-dir",
+            "--message-format",
+        ];
+        let rows = [
+            (Subcommand::Build, &everywhere[..]),
+            (Subcommand::Clippy, &everywhere),
+            (Subcommand::Doc, &everywhere),
+            (Subcommand::Test, &everywhere),
+            (
+                Subcommand::Clippy,
+                &["--fix", "--explain", "-V", "--version"],
+            ),
+            (Subcommand::Doc, &["--open", "--output-format"]),
+            (
+                Subcommand::Test,
+                &[
+                    "--doc",
+                    "--no-run",
+                    "-R",
+                    "--debugger",
+                    "--tracer",
+                    "--archive-file",
+                    "--archive-format",
+                    "--extract-to",
+                    "--extract-overwrite",
+                    "--persist-extract-tempdir",
+                    "--cargo-metadata",
+                    "--workspace-remap",
+                    "--binaries-metadata",
+                    "--target-dir-remap",
+                    "--build-dir-remap",
+                    "--user-config-file",
+                    "--tool-config-file",
+                    "-q",
+                    "--quiet",
+                    "-vv",
+                    "--cargo-message-format",
+                    "--message-format-version",
+                ],
+            ),
+        ];
+
+        for (subcommand, flags) in rows {
+            for flag in flags {
+                let Err(error) = Class::from_flag(subcommand, flag) else {
+                    panic!("{} accepts {flag}", subcommand.name());
+                };
+
+                assert!(error.is::<Rejected>(), "{flag}: {error}");
+                assert!(
+                    error
+                        .to_string()
+                        .starts_with(&format!("{flag} is not supported: ")),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flags_kept_for_one_subcommand_stay_classed_there() {
+        for (subcommand, flag) in [
+            (Subcommand::LlvmCov, "-R"),
+            (Subcommand::LlvmCov, "--archive-file"),
+            (Subcommand::LlvmCov, "--cargo-message-format"),
+            (Subcommand::LlvmCov, "--message-format-version"),
+            (Subcommand::Test, "--config-file"),
+        ] {
+            assert!(
+                Class::from_flag(subcommand, flag).unwrap().takes_value(),
+                "{} does not take a value after {flag}",
+                subcommand.name()
+            );
+        }
+
+        for flag in ["-v", "--verbose"] {
+            assert!(Class::from_flag(Subcommand::Test, flag).is_ok(), "{flag}");
+        }
+    }
 
     #[test]
     fn only_short_flags_that_take_a_value_split_off_an_attached_one() {

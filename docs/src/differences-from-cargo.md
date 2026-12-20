@@ -1,7 +1,9 @@
 # Differences from cargo
 
 - Call-time arguments replace a check's defaults, so `crane-cargo clippy -p x` does not carry the `-- -D warnings` of the default clippy check.
-- Rejected: `--locked` (always on), `--message-format`, `--cargo-profile`, `--target-dir`, `--manifest-path`, `--target`, `-Z`, `--config` (except the `--config <file>` of `tarpaulin`, which is passed on), and the flags that choose a report format or location for `llvm-cov` and `tarpaulin`.
+- Rejected: `--message-format`, `--cargo-profile`, `--target-dir`, `--manifest-path`, `--target`, `-Z`, `--config` (except the `--config <file>` of `tarpaulin`, which is passed on), `test --doc`, `test -q`, flags whose output would stay in the sandbox, such as `--timings`, `clippy --fix` and `test --no-run`, and the flags that choose a report format or location for `llvm-cov` and `tarpaulin`.
+- Under the name `cargo`, a call with a rejected flag runs the real cargo instead, which compiles natively into `target/`.
+- `--locked` is accepted and dropped, since the sandbox always runs with it.
 - The sandbox sees only `src` and `testSrc`: no network, no home directory, no caller environment.
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
 - `llvm-cov` and `tarpaulin` compile the dependencies on every new run.

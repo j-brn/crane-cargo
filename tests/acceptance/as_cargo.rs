@@ -8,7 +8,10 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::support::{BINARY, Repo, call_as_cargo_in, call_in, git, real_cargo, run_in};
+use crate::support::{
+    BINARY, Repo, call_as_cargo_in, call_as_cargo_without_in, call_in, git, path_without,
+    real_cargo, run_in,
+};
 
 const FORMAT_CHECK: [&str; 2] = ["fmt", "--check"];
 const METADATA: [&str; 5] = [
@@ -246,12 +249,58 @@ fn a_flake_that_does_not_evaluate_runs_the_real_cargo_with_one_warning() {
 }
 
 #[test]
+#[ignore = "needs a Nix daemon"]
+fn json_messages_and_timings_reach_the_real_cargo_only_under_the_name_cargo() {
+    let repo = Repo::new();
+    let args = ["build", "--message-format=json", "--timings"];
+
+    call_as_cargo_in(&repo.workspace(), &args, Some(&real_cargo()))
+        .assert_success()
+        .assert_contains("\"reason\":\"build-finished\"");
+    assert!(
+        repo.path("target/cargo-timings/cargo-timing.html")
+            .is_file()
+    );
+    repo.call(&args)
+        .assert_failure()
+        .assert_contains("--message-format is not supported: crane sets cargo's message format");
+}
+
+#[test]
+#[ignore = "needs the dev shell"]
+fn a_rejected_flag_outside_a_project_goes_to_the_real_cargo_under_both_names() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let real_cargo = real_cargo();
+    let args = ["build", "--timings"];
+    let direct = run_in(dir.path(), &mut Command::new(&real_cargo), &args);
+
+    direct.assert_failure().assert_contains("Cargo.toml");
+    assert_eq!(call_in(dir.path(), &args), direct);
+    assert_eq!(
+        call_as_cargo_without_in(dir.path(), &args, Some(&real_cargo), &["git"]),
+        direct
+    );
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn test_with_locked_stays_with_crane_cargo_under_the_name_cargo() {
+    let repo = Repo::new();
+
+    call_as_cargo_in(
+        &repo.workspace(),
+        &["test", "--rerun", "--locked"],
+        Some(&real_cargo()),
+    )
+    .assert_success()
+    .assert_contains("increments");
+}
+
+#[test]
 #[ignore = "needs the dev shell"]
 fn git_missing_from_the_path_is_an_error_not_a_hand_over() {
     let (_dir, sub) = repository_with_flake(Some(LIB_WITHOUT_CRANE_CARGO));
-    let inherited = env::var_os("PATH").unwrap_or_default();
-    let without_git = env::split_paths(&inherited).filter(|dir| !dir.join("git").exists());
-    let path = env::join_paths(without_git).expect("PATH entries join");
+    let path = env::join_paths(path_without(&["git"])).expect("PATH entries join");
 
     run_in(&sub, Command::new(BINARY).env("PATH", path), &["build"])
         .assert_failure()

@@ -2,7 +2,7 @@ use std::slice::Iter;
 
 use anyhow::{Context, Result, bail};
 
-use super::flag::{self, Class};
+use super::flag::{self, Class, Rejected};
 use super::selection::{self, Selection};
 use crate::cli::own_flag;
 use crate::request::{self, Subcommand};
@@ -28,9 +28,10 @@ fn reject_llvm_cov_subcommand(subcommand: Subcommand, token: &str) -> Result<()>
     if subcommand == Subcommand::LlvmCov
         && ["run", "report", "clean", "show-env", "nextest-archive"].contains(&token)
     {
-        bail!(
-            "{token} is not supported: llvm-cov runs the tests and writes the reports itself, so only test and nextest can come first"
-        );
+        bail!(Rejected::new(
+            token,
+            "llvm-cov runs the tests and writes the reports itself, so only test and nextest can come first"
+        ));
     }
 
     Ok(())
@@ -84,8 +85,9 @@ impl Parsed {
     /// # Errors
     ///
     /// Fails on an own flag after the first cargo argument or one the
-    /// subcommand does not take, a rejected flag, a flag without its value or
-    /// with one it does not take, and an invalid profile.
+    /// subcommand does not take, a flag without its value or with one it does
+    /// not take, and an invalid profile. A rejected flag and a cargo-llvm-cov
+    /// subcommand that runs no tests fail with [`Rejected`].
     pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Self> {
         let mut parsed = Self {
             profile: String::new(),
@@ -165,6 +167,7 @@ impl Parsed {
                 args.extend(raw);
             }
             Class::PassValue => args.extend(raw),
+            Class::Locked => {}
             Class::Other => {
                 self.narrowed |= !token.starts_with('-');
                 args.extend(raw);
@@ -206,7 +209,7 @@ impl Parsed {
 
 #[cfg(test)]
 mod tests {
-    use super::Parsed;
+    use super::{Parsed, Rejected};
     use crate::request::Subcommand;
 
     fn message(subcommand: Subcommand, list: &[&str]) -> String {
@@ -363,20 +366,68 @@ mod tests {
     #[test]
     fn rejected_flags_and_their_equals_forms() {
         for flag in [
-            "--locked",
             "--message-format",
             "--cargo-profile",
             "--target-dir",
+            "--artifact-dir",
+            "--timings",
             "--manifest-path",
+            "-m",
             "--config",
             "--target",
             "-Z",
+            "--unit-graph",
         ] {
             assert!(rejection(&["-p", "x", flag, "v"]).contains(flag), "{flag}");
             assert!(rejection(&[&format!("{flag}=v")]).contains(flag), "{flag}=");
         }
 
         assert!(rejection(&["-Zunstable-options"]).contains("-Z"));
+        assert!(rejection(&["-mCargo.toml"]).contains("-m"));
+        assert!(rejection(&["-vv"]).contains("-vv"));
+    }
+
+    #[test]
+    fn locked_is_dropped_for_every_subcommand() {
+        for subcommand in [
+            Subcommand::Test,
+            Subcommand::Build,
+            Subcommand::Clippy,
+            Subcommand::Doc,
+            Subcommand::LlvmCov,
+            Subcommand::Tarpaulin,
+        ] {
+            let result =
+                Parsed::of(subcommand, &["--locked", "-p", "x", "--locked"]).expect("accepted");
+
+            assert_eq!(result.cargo_args, ["-p", "x"], "{}", subcommand.name());
+        }
+
+        assert_eq!(
+            Parsed::test_call(&["--", "--locked"]).cargo_args,
+            ["--", "--locked"]
+        );
+    }
+
+    #[test]
+    fn an_llvm_cov_subcommand_that_runs_no_tests_is_a_rejected_argument() {
+        let error = Parsed::of(Subcommand::LlvmCov, &["report"]).expect_err("rejected");
+
+        assert!(error.is::<Rejected>(), "{error}");
+    }
+
+    #[test]
+    fn misplaced_own_flags_and_malformed_arguments_are_not_rejected_arguments() {
+        for (subcommand, list) in [
+            (Subcommand::Test, &["-p", "x", "--rerun"][..]),
+            (Subcommand::Build, &["--changed"]),
+            (Subcommand::Test, &["--release=false"]),
+            (Subcommand::Test, &["--profile=a/b"]),
+        ] {
+            let error = Parsed::of(subcommand, list).expect_err("rejected");
+
+            assert!(!error.is::<Rejected>(), "{list:?}: {error}");
+        }
     }
 
     #[test]
@@ -388,7 +439,8 @@ mod tests {
 
     #[test]
     fn similar_flag_names_are_not_rejected() {
-        let result = Parsed::test_call(&["--cargo-message-format", "json"]);
+        let result =
+            Parsed::of(Subcommand::LlvmCov, &["--cargo-message-format", "json"]).expect("accepted");
 
         assert_eq!(result.cargo_args, ["--cargo-message-format", "json"]);
     }

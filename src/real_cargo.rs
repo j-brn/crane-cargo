@@ -43,13 +43,16 @@ pub(crate) enum Reason {
     /// no `flake.nix` up to its top level, or a flake that offers no
     /// crane-cargo for this system or does not evaluate.
     NotAProject,
+    /// A cargo argument this program rejects, such as a flag with no effect
+    /// outside the sandbox.
+    RejectedArguments,
 }
 
 fn goes_to_real_cargo(invoked: Invoked, reason: Reason) -> bool {
     match (reason, invoked) {
         (Reason::UnknownSubcommand | Reason::NotAProject, _)
-        | (Reason::TopLevel, Invoked::Cargo) => true,
-        (Reason::TopLevel, Invoked::CraneCargo) => false,
+        | (Reason::TopLevel | Reason::RejectedArguments, Invoked::Cargo) => true,
+        (Reason::TopLevel | Reason::RejectedArguments, Invoked::CraneCargo) => false,
     }
 }
 
@@ -153,6 +156,22 @@ mod tests {
     fn the_top_level_goes_to_the_real_cargo_only_as_cargo() {
         assert!(!goes_to_real_cargo(Invoked::CraneCargo, Reason::TopLevel));
         assert!(goes_to_real_cargo(Invoked::Cargo, Reason::TopLevel));
+    }
+
+    #[test]
+    fn rejected_arguments_stay_an_error_as_crane_cargo() {
+        assert!(!goes_to_real_cargo(
+            Invoked::CraneCargo,
+            Reason::RejectedArguments
+        ));
+    }
+
+    #[test]
+    fn rejected_arguments_go_to_the_real_cargo_as_cargo() {
+        assert!(goes_to_real_cargo(
+            Invoked::Cargo,
+            Reason::RejectedArguments
+        ));
     }
 
     #[test]
