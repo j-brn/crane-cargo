@@ -1,4 +1,5 @@
-//! The nextest filterset for the packages that changed files belong to.
+//! The nextest filterset of a `test` call: its selection, the user's
+//! filtersets and the packages that changed files belong to.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -35,11 +36,64 @@ impl Changed {
     }
 }
 
+/// The part of a `test` call's filterset that its selection gives.
+pub(crate) enum SelectionPart<'a> {
+    /// Only these packages.
+    Packages(&'a [String]),
+    /// Every package except these.
+    AllBut(&'a [String]),
+}
+
+/// The one filterset of a `test` call: the intersection of `selection`, the
+/// union of the user's filtersets `user` and `changed_filterset`, the filterset
+/// of `--changed`. `None` when there is no part.
+pub(crate) fn compose(
+    selection: Option<SelectionPart<'_>>,
+    user: &[String],
+    changed_filterset: Option<&str>,
+) -> Option<String> {
+    let selection = selection.map(|part| match part {
+        SelectionPart::Packages(names) => any_package(names),
+        SelectionPart::AllBut(names) => format!("not ({})", any_package(names)),
+    });
+    let parts: Vec<String> = [
+        selection,
+        combine(user, " | "),
+        changed_filterset.map(str::to_owned),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    combine(&parts, " & ")
+}
+
+fn any_package(names: &[String]) -> String {
+    let terms: Vec<String> = names
+        .iter()
+        .map(|name| format!("package(={name})"))
+        .collect();
+
+    terms.join(" | ")
+}
+
+fn combine(parts: &[String], operator: &str) -> Option<String> {
+    match parts {
+        [] => None,
+        [one] => Some(one.clone()),
+        several => {
+            let wrapped: Vec<String> = several.iter().map(|part| format!("({part})")).collect();
+
+            Some(wrapped.join(operator))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::Changed;
+    use super::{Changed, SelectionPart, compose};
     use crate::workspace::Member;
 
     fn members(dirs: &[&str]) -> Vec<Member> {
@@ -98,5 +152,90 @@ mod tests {
 
         assert_eq!(lock, Changed::Workspace);
         assert_eq!(inside, Changed::Filterset("rdeps(=sub)".into()));
+    }
+
+    #[test]
+    fn one_package_is_one_term() {
+        let packages = ["a"].map(String::from);
+
+        assert_eq!(
+            compose(Some(SelectionPart::Packages(&packages)), &[], None).as_deref(),
+            Some("package(=a)")
+        );
+    }
+
+    #[test]
+    fn two_packages_are_a_union() {
+        let packages = ["a", "b"].map(String::from);
+
+        assert_eq!(
+            compose(Some(SelectionPart::Packages(&packages)), &[], None).as_deref(),
+            Some("package(=a) | package(=b)")
+        );
+    }
+
+    #[test]
+    fn excluded_packages_are_negated() {
+        let excluded = ["y", "z"].map(String::from);
+
+        assert_eq!(
+            compose(Some(SelectionPart::AllBut(&excluded)), &[], None).as_deref(),
+            Some("not (package(=y) | package(=z))")
+        );
+    }
+
+    #[test]
+    fn a_package_and_a_user_filterset_intersect() {
+        let packages = ["a"].map(String::from);
+        let user = ["test(x)"].map(String::from);
+
+        assert_eq!(
+            compose(Some(SelectionPart::Packages(&packages)), &user, None).as_deref(),
+            Some("(package(=a)) & (test(x))")
+        );
+    }
+
+    #[test]
+    fn a_lone_user_filterset_is_kept_and_several_are_a_union() {
+        let one = ["test(x) | test(y)"].map(String::from);
+        let two = ["test(x)", "kind(lib)"].map(String::from);
+
+        assert_eq!(
+            compose(None, &one, None).as_deref(),
+            Some("test(x) | test(y)")
+        );
+        assert_eq!(
+            compose(None, &two, None).as_deref(),
+            Some("(test(x)) | (kind(lib))")
+        );
+    }
+
+    #[test]
+    fn changed_intersects_with_the_other_parts() {
+        let packages = ["a"].map(String::from);
+        let user = ["test(x)"].map(String::from);
+        let changed = Some("rdeps(=b) | rdeps(=c)");
+
+        assert_eq!(
+            compose(None, &[], changed).as_deref(),
+            Some("rdeps(=b) | rdeps(=c)")
+        );
+        assert_eq!(
+            compose(Some(SelectionPart::Packages(&packages)), &[], changed).as_deref(),
+            Some("(package(=a)) & (rdeps(=b) | rdeps(=c))")
+        );
+        assert_eq!(
+            compose(None, &user, changed).as_deref(),
+            Some("(test(x)) & (rdeps(=b) | rdeps(=c))")
+        );
+        assert_eq!(
+            compose(Some(SelectionPart::Packages(&packages)), &user, changed).as_deref(),
+            Some("(package(=a)) & (test(x)) & (rdeps(=b) | rdeps(=c))")
+        );
+    }
+
+    #[test]
+    fn no_part_gives_no_filterset() {
+        assert_eq!(compose(None, &[], None), None);
     }
 }

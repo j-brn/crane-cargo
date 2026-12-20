@@ -38,10 +38,6 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
     let workspace = Workspace::load(Path::new("."))?;
     let mut parsed = Parsed::parse(subcommand, args)?;
 
-    if own.changed {
-        parsed.reject_filterset()?;
-    }
-
     if let Some(member) = workspace.member_at(&env::current_dir()?) {
         parsed.default_package(&member.name);
     }
@@ -135,13 +131,16 @@ impl Call {
     }
 
     fn request(&self) -> Result<(Request, Vec<String>)> {
-        let mut parsed = self.parsed.clone();
+        let changed_filterset = if self.own.changed {
+            self.changed_filterset()?
+        } else {
+            None
+        };
+        let parsed = self
+            .parsed
+            .clone()
+            .with_filterset(&self.workspace.members, changed_filterset.as_deref());
         let mut notes = Vec::new();
-
-        if self.own.changed {
-            self.add_changed_filterset(&mut parsed)?;
-        }
-
         let doctest_args = match (
             self.subcommand,
             parsed.doctest_args(&self.workspace.members),
@@ -200,7 +199,7 @@ impl Call {
         Plan::evaluate(&self.system, &request)
     }
 
-    fn add_changed_filterset(&self, parsed: &mut Parsed) -> Result<()> {
+    fn changed_filterset(&self) -> Result<Option<String>> {
         let revision = changed_revision(&self.own.base);
         let files = self.tree.changed_since(revision)?;
         if files.is_empty() {
@@ -208,13 +207,12 @@ impl Call {
         }
 
         let members = self.workspace.nested_members();
-        if let Changed::Filterset(filterset) =
-            Changed::from_files(&members, self.tree.root(), &files)
-        {
-            parsed.add_filterset(&filterset);
-        }
+        let filterset = match Changed::from_files(&members, self.tree.root(), &files) {
+            Changed::Filterset(filterset) => Some(filterset),
+            Changed::Workspace => None,
+        };
 
-        Ok(())
+        Ok(filterset)
     }
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<()> {

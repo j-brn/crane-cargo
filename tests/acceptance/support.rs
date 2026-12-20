@@ -297,7 +297,12 @@ impl Repo {
     }
 
     pub(crate) fn add_comment(&self, stamp: u128) {
-        self.append("crates/leaf/src/lib.rs", &format!("\n// edit {stamp}\n"));
+        self.add_comment_to("crates/leaf/src/lib.rs", stamp);
+    }
+
+    /// Appends a comment to `relative`, a source file of any member.
+    pub(crate) fn add_comment_to(&self, relative: &str, stamp: u128) {
+        self.append(relative, &format!("\n// edit {stamp}\n"));
     }
 
     pub(crate) fn add_clippy_warning(&self) {

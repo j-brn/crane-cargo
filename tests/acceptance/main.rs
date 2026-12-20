@@ -231,12 +231,42 @@ fn changed_on_a_clean_tree_is_an_error() {
 
 #[test]
 #[ignore = "needs a Nix daemon"]
-fn changed_cannot_be_combined_with_a_filterset() {
-    let repo = Repo::unlocked();
+fn changed_narrows_with_a_filterset() {
+    let repo = Repo::new();
+    repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "--changed", "-E", "all()"])
+    repo.call(&[
+        "test",
+        "--changed",
+        "-E",
+        "test(greeting_comes_from_outside_the_workspace)",
+    ])
+    .assert_success()
+    .assert_contains("greeting_comes_from_outside_the_workspace")
+    .assert_lacks("increments")
+    .assert_lacks("words_come_from_the_macro");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_package_with_features_passes_through_and_a_wrong_name_fails() {
+    let repo = Repo::new();
+
+    repo.call(&[
+        "test",
+        "--rerun",
+        "-p",
+        "leaf",
+        "--features",
+        "enabled-by-app",
+    ])
+    .assert_success()
+    .assert_contains("-p leaf --features enabled-by-app")
+    .assert_contains("increments")
+    .assert_lacks("greeting_comes_from_outside_the_workspace");
+    repo.call(&["test", "-p", "leaf", "no_such_test"])
         .assert_failure()
-        .assert_contains("--changed cannot be combined with -E or --filterset");
+        .assert_contains("no tests to run");
 }
 
 #[test]

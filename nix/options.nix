@@ -69,6 +69,7 @@ in
         `deps` and `testBuild` always use theirs.
         The keys are the builder names `deps`, `package`, `clippy`, `fmt`, `testBuild`, `nextest`, `doctest`, `doc`, `llvmCov`, `tarpaulin`, `audit`, `deny` and `taploFmt`; any other key is an error.
         Keep the selection flags of `testBuild` and `nextest` equal, or the nextest check compiles the tests again.
+        `crane-cargo test -p x` builds the tests of the whole workspace, so with a `testBuild` that builds less, that call compiles what its base left out.
 
         Built-in defaults:
 

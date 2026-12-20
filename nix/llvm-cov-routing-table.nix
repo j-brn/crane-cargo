@@ -42,6 +42,7 @@ let
     "--platform-filter"
     "-E"
     "--filterset"
+    "--filter-expr"
     "--test-threads"
     "--retries"
     "--flaky-result"

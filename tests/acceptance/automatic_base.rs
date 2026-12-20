@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::support::{Outcome, Repo, git, short, tool, unique_stamp};
+use crate::support::{Outcome, Repo, call_in, git, short, tool, unique_stamp};
 
 const TEST_BUILD: &str = "test-build-dev-base";
 const CLIPPY: &str = "clippy-dev-base";
@@ -341,10 +341,7 @@ fn changed_without_base_compares_with_head() {
     repo.call(&["test"]).assert_success();
     repo.add_leaf_test("committed_before_the_change", 10);
     repo.commit_all("leaf test");
-    repo.append(
-        "crates/app/src/main.rs",
-        &format!("\n// edit {}\n", unique_stamp()),
-    );
+    repo.add_comment_to("crates/app/src/main.rs", unique_stamp());
 
     repo.call(&["test", "--changed"])
         .assert_success()
@@ -372,4 +369,42 @@ fn a_base_on_other_dependencies_is_not_used() {
         .assert_success()
         .assert_contains("no workspace base:")
         .assert_contains("other dependencies");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_package_after_an_edit_to_another_member_reuses_the_workspace_build() {
+    let repo = Repo::new();
+    repo.call(&["test"]).assert_success();
+    repo.add_comment_to("crates/generated/src/lib.rs", unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_guarded()
+        .assert_contains("increments")
+        .assert_lacks("lists_data_files")
+        .assert_contains("Compiling generated")
+        .assert_lacks("Compiling leaf")
+        .assert_lacks("units, 0 fresh");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn changed_runs_the_dependents_and_narrows_to_the_member_directory() {
+    let repo = Repo::new();
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "--changed"])
+        .assert_success()
+        .assert_contains("increments")
+        .assert_contains("greeting_comes_from_outside_the_workspace")
+        .assert_lacks("renders_lines_as_slice");
+    call_in(&repo.path("crates/app"), &["test", "--changed"])
+        .assert_success()
+        .assert_contains("greeting_comes_from_outside_the_workspace")
+        .assert_lacks("increments");
+    call_in(&repo.path("crates/macros"), &["test", "--changed"])
+        .assert_success()
+        .assert_lacks("renders_lines_as_slice")
+        .assert_lacks("greeting_comes_from_outside_the_workspace");
 }

@@ -3,3 +3,6 @@ name = "leaf"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[features]
+enabled-by-app = []

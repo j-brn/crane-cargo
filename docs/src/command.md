@@ -18,11 +18,28 @@ They go before the first cargo argument.
 | Flag | Effect |
 | --- | --- |
 | `--base <rev>` | Start from the compiled workspace of that revision. `--base none` starts from the compiled dependencies. Without the flag the command picks a workspace base itself. See [Bases and the guard](bases-and-the-guard.md). |
-| `--changed` | Test only the members changed since the `--base` revision, or since `HEAD`, and the members that depend on them. |
+| `--changed` | Test only the members changed since the `--base` revision, or since `HEAD`, and the members that depend on them. In a member directory, test that member only, and only when it changed or depends on a changed member. |
 | `--rerun` | Run again although the result is cached. |
 | `--add-untracked` | Run `git add -N` on untracked files the build may read. Without it the command refuses and lists them. |
 
-Everything else goes to cargo and replaces the check's default arguments. `--release` and `--profile <name>` choose the profile.
+Everything else goes to cargo and replaces the check's default arguments. `test` handles the selection itself, as the next section says. `--release` and `--profile <name>` choose the profile.
+
+## Selection under `test`
+
+`test` builds the tests of the whole workspace, as the flake check does. One nextest filterset then picks the tests to run:
+
+- `-p <member>` runs the tests of that member.
+- `--workspace --exclude <member>` runs the tests of every other member.
+- `--changed` runs the tests of the changed members and the members that depend on them.
+- `-E`, `--filterset` and `--filter-expr` run the tests they match. With several of them, a test runs when any of them matches.
+
+When the call holds more than one of these, a test runs only when each of them matches. In a member directory, the call selects that member, as cargo does.
+
+The selection goes to cargo unchanged when the call holds `--features`, `-F`, `--all-features` or `--no-default-features`. The same holds for a `-p` or `--exclude` value that is not the name of a member, such as `name@version` or a pattern, and for `--exclude` without `--workspace`. So `-p x@version` builds and tests that package alone, as cargo does.
+
+A call without cargo arguments runs the check's default arguments, unless `--changed` or a member directory narrows it. On a clean tree it is a cached pass after `nix flake check`.
+
+Doctests run only when the call tests the whole workspace and nothing narrows it. `-p`, `--exclude`, a member directory, `-E`, a test name or a target flag such as `--lib` skips them. `--changed` skips them as well, unless a changed file lies outside every member. `-p x --workspace` and `--workspace` in a member directory test the whole workspace, so their doctests run. When the doctests are skipped, the command prints why.
 
 ## What each subcommand leaves behind
 

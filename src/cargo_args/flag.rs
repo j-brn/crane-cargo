@@ -152,7 +152,7 @@ const CLASSES: &[Group] = &[
     Group {
         subcommands: &[],
         class: Class::Filterset,
-        names: &["-E", "--filterset"],
+        names: &["-E", "--filterset", "--filter-expr"],
     },
     Group {
         subcommands: &[],
