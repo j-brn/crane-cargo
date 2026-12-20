@@ -43,6 +43,14 @@ fn built_a_test_build(outcome: &Outcome) -> bool {
         .any(|line| line.contains("building '") && line.contains("-test-build"))
 }
 
+fn base_notes(outcome: &Outcome) -> usize {
+    outcome
+        .all()
+        .lines()
+        .filter(|line| line.starts_with("note:") && line.contains("workspace base"))
+        .count()
+}
+
 #[test]
 #[ignore = "needs a Nix daemon"]
 fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
@@ -132,6 +140,7 @@ fn an_edit_after_a_clean_call_uses_the_recorded_base() {
         .assert_success()
         .assert_contains(&using(&head))
         .assert_guarded();
+    assert_eq!(base_notes(&outcome), 1, "{}", outcome.all());
     assert!(!built_a_test_build(&outcome), "{}", outcome.all());
 }
 
@@ -194,10 +203,13 @@ fn a_dirty_first_call_builds_the_base_at_head_and_records_it() {
     let head = repo.head();
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    let outcome = repo.call(&["test", "-p", "leaf"]);
+
+    outcome
         .assert_success()
         .assert_automatic_base(&head)
         .assert_guarded();
+    assert_eq!(base_notes(&outcome), 1, "{}", outcome.all());
 
     assert_eq!(record(&repo, TEST_BUILD)["revision"], head.as_str());
     assert!(base_link(&repo, TEST_BUILD).exists());
@@ -246,19 +258,25 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
     let building_the_base = format!("building '{base}'");
     repo.add_comment(unique_stamp());
 
-    repo.call(&["clippy"])
-        .assert_failure()
-        .assert_contains(&format!("building the workspace base at {}", short(&head)))
-        .assert_contains("no workspace base: building it at")
-        .assert_contains(&building_the_base);
+    let failed = repo.call(&["clippy"]);
 
+    failed
+        .assert_failure()
+        .assert_contains(&format!(
+            "no workspace base: building it at {} failed",
+            short(&head)
+        ))
+        .assert_contains(&building_the_base);
+    assert_eq!(base_notes(&failed), 1, "{}", failed.all());
     assert_eq!(record(&repo, CLIPPY)["failed"], head.as_str());
 
-    repo.call(&["clippy"])
+    let skipped = repo.call(&["clippy"]);
+
+    skipped
         .assert_failure()
         .assert_contains("no workspace base:")
-        .assert_lacks("building the workspace base")
         .assert_lacks(&building_the_base);
+    assert_eq!(base_notes(&skipped), 1, "{}", skipped.all());
 }
 
 #[test]

@@ -258,27 +258,12 @@ fn build(derivation: &Derivation, link: &Path) -> Result<()> {
 
 impl Chosen {
     fn picked(
-        mut plan: Plan,
+        plan: Plan,
         files: BaseFiles,
         revision: Commit,
         head: Commit,
         on_clean_tree: bool,
     ) -> Self {
-        let action = if plan
-            .artifacts
-            .as_ref()
-            .is_some_and(Derivation::outputs_valid)
-        {
-            "using"
-        } else {
-            "building"
-        };
-
-        plan.notes.push(format!(
-            "{action} the workspace base at {}",
-            revision.short()
-        ));
-
         Self {
             plan,
             keep: Keep::Picked {
@@ -294,7 +279,7 @@ impl Chosen {
     /// is linked as the recorded base, other artifacts at
     /// `<directory>/<subcommand>-<profile>-artifacts`.
     /// When an automatic base fails to build, the call goes on with the plan
-    /// `evaluate` gives without a base.
+    /// `evaluate` gives without a base. A picked base is named in a note.
     ///
     /// # Errors
     ///
@@ -319,8 +304,15 @@ impl Chosen {
                 },
                 Some(artifacts),
             ) => {
+                let action = if artifacts.outputs_valid() {
+                    "using"
+                } else {
+                    "built"
+                };
+
                 if build(artifacts, files.link()).is_ok() {
                     files.keep(revision, artifacts);
+                    eprintln!("note: {action} the workspace base at {}", revision.short());
 
                     return Ok(self);
                 }
