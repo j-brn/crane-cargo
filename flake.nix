@@ -139,6 +139,7 @@
         {
           default = (pkgs.mkShell.override { stdenv = moldStdenv pkgs; }) {
             CRANE_CARGO_LLVM_COV_FLAGS = llvmCovRoutingTable;
+            CRANE_CARGO_REAL_CARGO = pkgs.lib.getExe pkgs.cargo;
             packages = [
               self.packages.${system}.default
               pkgs.cargo

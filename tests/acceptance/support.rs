@@ -1,16 +1,20 @@
 //! The fixture repository the acceptance tests call `crane-cargo` in, and the
 //! assertions on a call's outcome.
 
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::iter;
 use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Command, ExitStatus};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
 const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
-const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
+pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
+const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
 const NO_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_SYSTEM", "/dev/null"),
@@ -21,8 +25,9 @@ pub(crate) struct Repo {
     _library: TempDir,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Outcome {
-    success: bool,
+    status: ExitStatus,
     stdout: String,
     stderr: String,
 }
@@ -30,7 +35,7 @@ pub(crate) struct Outcome {
 impl Outcome {
     fn new(output: &process::Output) -> Self {
         Self {
-            success: output.status.success(),
+            status: output.status,
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
@@ -41,13 +46,17 @@ impl Outcome {
     }
 
     pub(crate) fn assert_success(&self) -> &Self {
-        assert!(self.success, "the command failed:\n{}", self.all());
+        assert!(self.status.success(), "the command failed:\n{}", self.all());
 
         self
     }
 
     pub(crate) fn assert_failure(&self) -> &Self {
-        assert!(!self.success, "the command passed:\n{}", self.all());
+        assert!(
+            !self.status.success(),
+            "the command passed:\n{}",
+            self.all()
+        );
 
         self
     }
@@ -150,14 +159,54 @@ pub(crate) fn git(directory: &Path, args: &[&str]) -> String {
 }
 
 pub(crate) fn call_in(directory: &Path, args: &[&str]) -> Outcome {
-    let output = Command::new(BINARY)
+    run_in(directory, &mut Command::new(BINARY), args)
+}
+
+/// Runs `command` with `args` in `directory` and without the user's git
+/// configuration.
+pub(crate) fn run_in(directory: &Path, command: &mut Command, args: &[&str]) -> Outcome {
+    let output = command
         .args(args)
         .current_dir(directory)
         .envs(NO_GIT_CONFIG)
         .output()
-        .expect("start crane-cargo");
+        .unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
 
     Outcome::new(&output)
+}
+
+/// The real cargo the dev shell names in `CRANE_CARGO_REAL_CARGO`.
+pub(crate) fn real_cargo() -> OsString {
+    env::var_os(REAL_CARGO)
+        .expect("CRANE_CARGO_REAL_CARGO names the real cargo, as in the dev shell")
+}
+
+/// Calls crane-cargo in `directory` under the name `cargo`: through a symlink
+/// named `cargo` in a temporary directory that comes first on `PATH`, with
+/// every other directory that holds a `cargo` left off `PATH`. `real_cargo`
+/// becomes `CRANE_CARGO_REAL_CARGO`; without it the variable is unset.
+pub(crate) fn call_as_cargo_in(
+    directory: &Path,
+    args: &[&str],
+    real_cargo: Option<&OsStr>,
+) -> Outcome {
+    let names = tempfile::tempdir().expect("temporary directory");
+    let cargo = names.path().join("cargo");
+    unix_fs::symlink(BINARY, &cargo).expect("create link");
+
+    let inherited = env::var_os("PATH").unwrap_or_default();
+    let others = env::split_paths(&inherited).filter(|dir| !dir.join("cargo").exists());
+    let path = env::join_paths(iter::once(names.path().to_path_buf()).chain(others))
+        .expect("PATH entries join");
+    let mut command = Command::new(&cargo);
+    command.env("PATH", path);
+
+    match real_cargo {
+        Some(real_cargo) => command.env(REAL_CARGO, real_cargo),
+        None => command.env_remove(REAL_CARGO),
+    };
+
+    run_in(directory, &mut command, args)
 }
 
 impl Repo {

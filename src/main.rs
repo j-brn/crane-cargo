@@ -11,18 +11,32 @@ mod guard;
 mod install;
 mod nix;
 mod process;
+mod real_cargo;
 mod recorded_base;
 mod request;
 mod run_lock;
 mod working_tree;
 mod workspace;
 
+use std::env;
+
 use anyhow::Result;
 use clap::Parser;
 
-use cli::{Cli, GuardStep};
+use cli::{Cli, FirstArgument, GuardStep};
+use real_cargo::Reason;
 
 fn main() -> Result<()> {
+    let reason = match FirstArgument::of(env::args_os().nth(1).as_deref()) {
+        FirstArgument::Guard | FirstArgument::Call => None,
+        FirstArgument::TopLevel => Some(Reason::TopLevel),
+        FirstArgument::Unknown => Some(Reason::UnknownSubcommand),
+    };
+
+    if let Some(reason) = reason {
+        real_cargo::hand_over(reason)?;
+    }
+
     match Cli::parse().invocation.split() {
         Ok((subcommand, own, tail)) => call::run(subcommand, own, &tail),
         Err(GuardStep::Record {

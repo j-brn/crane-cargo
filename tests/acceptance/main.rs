@@ -7,6 +7,7 @@
 //! that holds git-tracked files only, so a new file must be `git add`ed before
 //! the tests see it.
 
+mod as_cargo;
 mod automatic_base;
 mod support;
 

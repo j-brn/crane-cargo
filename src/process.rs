@@ -1,5 +1,7 @@
-//! Running an external program and reading its output.
+//! Running an external program, reading its output, or replacing this process with it.
 
+use std::convert::Infallible;
+use std::io::{self, Write};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -28,6 +30,22 @@ pub(crate) fn stdout_live(command: &mut Command) -> Result<Vec<u8>> {
     stdout(command.stderr(Stdio::inherit()))
 }
 
+/// Flushes standard output and replaces this process with `command`.
+///
+/// # Errors
+///
+/// Returns only when standard output cannot be flushed or the program cannot
+/// start.
+pub(crate) fn replace(command: &mut Command) -> Result<Infallible> {
+    use std::os::unix::process::CommandExt;
+
+    io::stdout()
+        .flush()
+        .context("cannot write standard output")?;
+
+    Err(command.exec()).with_context(|| format!("cannot run {}", program(command)))
+}
+
 /// Output bytes as trimmed text.
 pub(crate) fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim().to_owned()
@@ -54,9 +72,12 @@ fn program(command: &Command) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use std::process::Command;
 
-    use super::{stdout, text};
+    use super::{replace, stdout, text};
+
+    const REPLACED_CHILD: &str = "CRANE_CARGO_TEST_REPLACED_CHILD";
 
     #[test]
     fn text_is_trimmed() {
@@ -79,5 +100,38 @@ mod tests {
             .to_string();
 
         assert!(message.ends_with("): boom"), "{message}");
+    }
+
+    #[test]
+    fn stdout_is_flushed_before_the_process_is_replaced() {
+        if env::var_os(REPLACED_CHILD).is_some() {
+            print!("before ");
+            let error = replace(Command::new("echo").arg("after"))
+                .expect_err("replace returns only an error");
+            panic!("{error}");
+        }
+
+        let output = Command::new(env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "process::tests::stdout_is_flushed_before_the_process_is_replaced",
+                "--nocapture",
+            ])
+            .env(REPLACED_CHILD, "1")
+            .output()
+            .expect("the test binary runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(stdout.ends_with("before after\n"), "{stdout:?}");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named() {
+        let message = replace(&mut Command::new("/nonexistent/program"))
+            .expect_err("the program is missing")
+            .to_string();
+
+        assert_eq!(message, "cannot run /nonexistent/program");
     }
 }

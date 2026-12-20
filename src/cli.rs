@@ -1,11 +1,14 @@
 //! Command-line definitions of `crane-cargo`.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use clap::{Command, CommandFactory, Parser};
 
 use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
 use crate::request::Subcommand;
+
+const GUARD: &str = "guard";
 
 /// Runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox.
 #[derive(Parser, Debug)]
@@ -131,12 +134,14 @@ pub(crate) enum Invocation {
     /// Run cargo nextest and the doctests through crane.
     #[command(
         name = Subcommand::Test.name(),
+        visible_alias = "t",
         after_help = "Every other argument goes to cargo nextest."
     )]
     Test(TestArgs),
     /// Build through crane and copy the binaries into the target directory.
     #[command(
         name = Subcommand::Build.name(),
+        visible_alias = "b",
         after_help = "Every other argument goes to cargo build."
     )]
     Build(BasedArgs),
@@ -149,6 +154,7 @@ pub(crate) enum Invocation {
     /// Build the documentation through crane and copy it into the target directory.
     #[command(
         name = Subcommand::Doc.name(),
+        visible_alias = "d",
         after_help = "Every other argument goes to cargo doc. Dependencies are never documented.\n\
                       The documentation is written to <target>/doc."
     )]
@@ -166,8 +172,44 @@ pub(crate) enum Invocation {
     )]
     Tarpaulin(CallArgs),
     /// Run a step of the guard inside the sandbox.
-    #[command(hide = true, subcommand)]
+    #[command(name = GUARD, hide = true, subcommand)]
     Guard(GuardStep),
+}
+
+/// What the first argument after the program name names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstArgument {
+    /// The hidden guard.
+    Guard,
+    /// A call subcommand or its short form.
+    Call,
+    /// No argument, a flag, or `help`.
+    TopLevel,
+    /// Anything else.
+    Unknown,
+}
+
+impl FirstArgument {
+    /// The class of `argument`, looked up in the subcommands clap knows.
+    pub(crate) fn of(argument: Option<&OsStr>) -> Self {
+        let Some(argument) = argument else {
+            return Self::TopLevel;
+        };
+
+        if argument.as_encoded_bytes().starts_with(b"-") {
+            return Self::TopLevel;
+        }
+
+        let mut command = Cli::command();
+        command.build();
+
+        match command.find_subcommand(argument).map(Command::get_name) {
+            None => Self::Unknown,
+            Some("help") => Self::TopLevel,
+            Some(GUARD) => Self::Guard,
+            Some(_) => Self::Call,
+        }
+    }
 }
 
 impl Invocation {
@@ -258,9 +300,11 @@ pub(crate) enum GuardStep {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use clap::{CommandFactory, Parser};
 
-    use super::{BaseFlag, Cli, OwnFlags, own_flag};
+    use super::{BaseFlag, Cli, FirstArgument, OwnFlags, own_flag};
     use crate::request::Subcommand;
 
     #[test]
@@ -416,5 +460,59 @@ mod tests {
 
         assert_eq!(own_flag(Subcommand::Test, "--release"), None);
         assert_eq!(own_flag(Subcommand::Test, "-p"), None);
+    }
+
+    #[test]
+    fn short_forms_name_their_subcommands() {
+        for (short, subcommand) in [
+            ("b", Subcommand::Build),
+            ("d", Subcommand::Doc),
+            ("t", Subcommand::Test),
+        ] {
+            assert_eq!(split(&["crane-cargo", short]).0, subcommand);
+        }
+    }
+
+    #[test]
+    fn the_first_argument_has_a_class() {
+        for (argument, class) in [
+            (Some("test"), FirstArgument::Call),
+            (Some("build"), FirstArgument::Call),
+            (Some("clippy"), FirstArgument::Call),
+            (Some("doc"), FirstArgument::Call),
+            (Some("llvm-cov"), FirstArgument::Call),
+            (Some("tarpaulin"), FirstArgument::Call),
+            (Some("b"), FirstArgument::Call),
+            (Some("d"), FirstArgument::Call),
+            (Some("t"), FirstArgument::Call),
+            (Some("guard"), FirstArgument::Guard),
+            (Some("help"), FirstArgument::TopLevel),
+            (Some("--version"), FirstArgument::TopLevel),
+            (Some("-q"), FirstArgument::TopLevel),
+            (None, FirstArgument::TopLevel),
+            (Some("fmt"), FirstArgument::Unknown),
+            (Some("udeps"), FirstArgument::Unknown),
+            (Some("+nightly"), FirstArgument::Unknown),
+            (Some("check"), FirstArgument::Unknown),
+            (Some("c"), FirstArgument::Unknown),
+            (Some("run"), FirstArgument::Unknown),
+            (Some("r"), FirstArgument::Unknown),
+        ] {
+            assert_eq!(
+                FirstArgument::of(argument.map(OsStr::new)),
+                class,
+                "{argument:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_argument_that_is_not_utf8_is_unknown() {
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(
+            FirstArgument::of(Some(OsStr::from_bytes(b"\xff"))),
+            FirstArgument::Unknown
+        );
     }
 }

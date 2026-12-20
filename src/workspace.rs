@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use cargo_metadata::{MetadataCommand, PackageId};
 use serde::{Deserialize, Serialize};
 
+use crate::real_cargo;
+
 /// A workspace member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Member {
@@ -49,13 +51,15 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// Reads the workspace that contains `dir` with `cargo metadata --offline --no-deps`.
+    /// Reads the workspace that contains `dir` with the real cargo's
+    /// `cargo metadata --offline --no-deps`.
     ///
     /// # Errors
     ///
-    /// Fails when `cargo metadata` fails.
+    /// Fails when the real cargo is unknown or `cargo metadata` fails.
     pub(crate) fn load(dir: &Path) -> Result<Self> {
         let metadata = MetadataCommand::new()
+            .cargo_path(real_cargo::path()?)
             .no_deps()
             .other_options(["--offline".to_owned()])
             .current_dir(dir)
