@@ -90,11 +90,13 @@ let
     )
   );
 
+  profileNamePattern = import ./profile-name-pattern.nix;
+
   checkedProfile =
     profile:
     lib.throwIfNot (
-      builtins.match "[A-Za-z0-9_-]+" profile != null
-    ) "crane-cargo: profile ${builtins.toJSON profile} must match [A-Za-z0-9_-]+" profile;
+      builtins.match profileNamePattern profile != null
+    ) "crane-cargo: profile ${builtins.toJSON profile} must match ${profileNamePattern}" profile;
 
   # crane passes no profile flag for an empty CARGO_PROFILE, so each cargo command
   # picks its own default for dev, as native cargo does (the test profile for tests).
@@ -130,101 +132,7 @@ let
     builder: cargoArgs:
     lib.escapeShellArgs (if cargoArgs == [ ] then defaults.${builder} else cargoArgs);
 
-  # Each flag names the cargo-llvm-cov steps that read it. The table is Nix because
-  # defaultArgs.llvmCov reaches the check without passing through the command.
-  llvmCovFlags =
-    let
-      reports = [
-        "lcov"
-        "html"
-        "summary"
-      ];
-      everywhere = [ "test" ] ++ reports;
-      flag = takesValue: to: {
-        inherit takesValue to;
-        refusedByReport = false;
-      };
-      refused = f: f // { refusedByReport = true; };
-      thresholds = [
-        "--fail-under-functions"
-        "--fail-under-lines"
-        "--fail-under-file-lines"
-        "--fail-under-regions"
-        "--fail-uncovered-lines"
-        "--fail-uncovered-regions"
-        "--fail-uncovered-functions"
-      ];
-      testValues = [
-        "--bin"
-        "--example"
-        "--test"
-        "--bench"
-        "--exclude-from-test"
-        "-F"
-        "--features"
-        "-j"
-        "--jobs"
-        "--color"
-        "--build-jobs"
-        "--cargo-message-format"
-        "-R"
-        "--run-ignored"
-        "--partition"
-        "--platform-filter"
-        "-E"
-        "--filterset"
-        "--test-threads"
-        "--retries"
-        "--flaky-result"
-        "--max-fail"
-        "--debugger"
-        "--tracer"
-        "--no-tests"
-        "--stress-count"
-        "--stress-duration"
-        "--failure-output"
-        "--success-output"
-        "--status-level"
-        "--final-status-level"
-        "--show-progress"
-        "--max-progress-running"
-        "--message-format-version"
-        "--archive-file"
-        "--archive-format"
-        "--extract-to"
-        "--cargo-metadata"
-        "--workspace-remap"
-        "--binaries-metadata"
-        "--target-dir-remap"
-        "--build-dir-remap"
-        "--config-file"
-        "--user-config-file"
-        "--tool-config-file"
-        "-P"
-      ];
-    in
-    {
-      "--workspace" = flag false everywhere;
-      "--all" = flag false everywhere;
-      "-p" = flag true everywhere;
-      "--package" = flag true everywhere;
-      "--exclude" = refused (flag true everywhere);
-      "--doctests" = flag false everywhere;
-      "--dep-coverage" = flag true everywhere;
-      "--ignore-filename-regex" = flag true reports;
-      "--exclude-from-report" = refused (flag true reports);
-      "--no-default-ignore-filename-regex" = flag false reports;
-      "--include-build-script" = flag false reports;
-      "--failure-mode" = flag true reports;
-      "--show-instantiations" = flag false [ "html" ];
-      "--skip-functions" = flag false [ "lcov" ];
-      "--show-missing-lines" = flag false [ "summary" ];
-      "--include-ffi" = flag false [ "test" ];
-      # Every step already gets it, and cargo-llvm-cov fails on a second one.
-      "--remap-path-prefix" = flag false [ ];
-    }
-    // lib.genAttrs thresholds (_: flag true [ "summary" ])
-    // lib.genAttrs testValues (_: flag true [ "test" ]);
+  llvmCovRoutingTable = import ./llvm-cov-routing-table.nix { inherit lib; };
 
   routeLlvmCov =
     let
@@ -240,7 +148,7 @@ let
             else
               token;
           flag =
-            llvmCovFlags.${name} or {
+            llvmCovRoutingTable.${name} or {
               takesValue = false;
               to = [ "test" ];
             };
@@ -393,18 +301,13 @@ in
     cargoArgs:
     let
       inherit (llvmCovArgs cargoArgs) lcov html summary;
-      refused = lib.attrNames (lib.filterAttrs (_: flag: flag.refusedByReport) llvmCovFlags);
+      refused = lib.attrNames (lib.filterAttrs (_: flag: flag.refusedByReport) llvmCovRoutingTable);
       refuses = token: lib.elem (builtins.head (lib.splitString "=" token)) refused;
     in
     lib.mapAttrs (_: lib.escapeShellArgs) { inherit lcov html summary; }
     // {
       reportWord = if lib.any refuses (lcov ++ html ++ summary) then "--no-run" else "report";
     };
-
-  /**
-    Whether each flag in the llvm-cov routing table takes a value, by flag name.
-  */
-  llvmCovTakesValue = lib.mapAttrs (_: flag: flag.takesValue) llvmCovFlags;
 
   /**
     The directory under the target directory where cargo puts the output of `profile`.

@@ -12,7 +12,7 @@ use super::normalize::normalize;
 const HASH_LEN: usize = 16;
 
 /// The dependency paths of every rule in dep-info text, unescaped and unresolved.
-pub(crate) fn parse(text: &str) -> Vec<String> {
+fn parse(text: &str) -> Vec<String> {
     text.lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(dependency_side)

@@ -95,7 +95,7 @@ in
     };
 
     checkProfile = mkOption {
-      type = types.strMatching "[A-Za-z0-9_-]+";
+      type = types.strMatching (import ./profile-name-pattern.nix);
       default = defaults.checkProfile;
       example = "release";
       description = ''

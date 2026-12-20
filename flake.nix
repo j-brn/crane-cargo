@@ -37,23 +37,17 @@
         ];
       };
 
-      # The unit tests of src/cargo_args.rs check their value flags against this table.
-      llvmCovFlagTable =
+      # The unit tests of src/cargo_args/flag.rs check their value flags against
+      # the llvm-cov routing table.
+      llvmCovRoutingTable =
         let
           inherit (nixpkgs) lib;
-          builderArgs = import ./nix/builder-args.nix {
-            inherit lib;
-            commonArgs = { };
-            defaultArgs = { };
-            overrides = { };
-            incremental = false;
-          };
         in
-        builtins.toFile "llvm-cov-flags" (
+        builtins.toFile "llvm-cov-routing-table" (
           lib.concatLines (
-            lib.mapAttrsToList (
-              flag: takesValue: "${flag} ${lib.boolToString takesValue}"
-            ) builderArgs.llvmCovTakesValue
+            lib.mapAttrsToList (flag: { takesValue, ... }: "${flag} ${lib.boolToString takesValue}") (
+              import ./nix/llvm-cov-routing-table.nix { inherit lib; }
+            )
           )
         );
 
@@ -65,7 +59,7 @@
           commonArgs.strictDeps = true;
           overrides.nextest = {
             nativeBuildInputs = [ pkgs.git ];
-            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovFlagTable;
+            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovRoutingTable;
           };
         };
 
@@ -145,7 +139,7 @@
         in
         {
           default = (pkgs.mkShell.override { stdenv = moldStdenv pkgs; }) {
-            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovFlagTable;
+            CRANE_CARGO_LLVM_COV_FLAGS = llvmCovRoutingTable;
             packages = [
               self.packages.${system}.default
               pkgs.cargo

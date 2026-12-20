@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::process;
 use crate::request::{self, Request};
 
+const STORE_DIR: &str = "/nix/store/";
+const STORE_HASH_LEN: usize = 32;
+
 /// A store derivation path: `/nix/store/<hash>-<name>.drv`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -20,8 +23,8 @@ impl Derivation {
     /// A derivation named `name` whose hash repeats `digit`.
     pub(crate) fn repeating(digit: char, name: &str) -> Self {
         Self(format!(
-            "/nix/store/{}-{name}.drv",
-            digit.to_string().repeat(32)
+            "{STORE_DIR}{}-{name}.drv",
+            digit.to_string().repeat(STORE_HASH_LEN)
         ))
     }
 }
@@ -45,14 +48,14 @@ impl Derivation {
     /// The path without the store directory: `<hash>-<name>.drv`.
     pub(crate) fn file_name(&self) -> &str {
         self.0
-            .strip_prefix("/nix/store/")
+            .strip_prefix(STORE_DIR)
             .expect("a derivation path starts with the store directory")
     }
 
     /// The name of the derivation, without hash and `.drv`.
     pub(crate) fn name(&self) -> &str {
         self.file_name()
-            .get(33..)
+            .get(STORE_HASH_LEN + 1..)
             .and_then(|rest| rest.strip_suffix(".drv"))
             .expect("a derivation path ends in -<name>.drv")
     }
@@ -64,8 +67,8 @@ impl TryFrom<String> for Derivation {
     /// Accepts `text` only when it is `/nix/store/<32 lowercase letters or digits>-<name>.drv`.
     fn try_from(text: String) -> Result<Self> {
         let valid = text
-            .strip_prefix("/nix/store/")
-            .and_then(|rest| rest.split_at_checked(32))
+            .strip_prefix(STORE_DIR)
+            .and_then(|rest| rest.split_at_checked(STORE_HASH_LEN))
             .and_then(|(hash, name)| {
                 let name = name.strip_prefix('-')?.strip_suffix(".drv")?;
 
