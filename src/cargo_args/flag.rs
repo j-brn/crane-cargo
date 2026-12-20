@@ -289,6 +289,30 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
     Some(reason.to_owned())
 }
 
+/// Why `run` rejects the flag `name` that `build` takes, if it does.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "unused until the command has a run subcommand")
+)]
+pub(super) fn run_rejection(name: &str) -> Option<&'static str> {
+    match name {
+        "--example" => Some("only binaries run outside the sandbox"),
+        "--lib"
+        | "--bins"
+        | "--examples"
+        | "--test"
+        | "--tests"
+        | "--bench"
+        | "--benches"
+        | "--all-targets"
+        | "--workspace"
+        | "--all"
+        | "--exclude"
+        | "--future-incompat-report" => Some("cargo run does not take it"),
+        _ => None,
+    }
+}
+
 fn rejection(name: &str) -> Option<&'static str> {
     match name {
         "--message-format" => Some("crane sets cargo's message format"),
@@ -337,6 +361,7 @@ mod tests {
     use std::{env, fs};
 
     use super::{CLASSES, Class, Rejected, split};
+    use crate::cargo_args::Parsed;
     use crate::request::Subcommand;
 
     #[test]
@@ -479,5 +504,132 @@ mod tests {
             mismatched.is_empty(),
             "these flags take a value on one side only: {mismatched:?}"
         );
+    }
+
+    #[test]
+    fn run_rejects_examples_and_the_flags_it_lacks_or_the_sandbox_voids() {
+        for flag in [
+            "--example",
+            "--lib",
+            "--bins",
+            "--examples",
+            "--test",
+            "--tests",
+            "--bench",
+            "--benches",
+            "--all-targets",
+            "--workspace",
+            "--all",
+            "--exclude",
+            "--future-incompat-report",
+            "--artifact-dir",
+            "--message-format",
+            "--config",
+            "-Z",
+            "--target",
+            "--target-dir",
+            "--unit-graph",
+            "--timings",
+            "-m",
+            "--manifest-path",
+        ] {
+            for list in [&["-p", "app", flag, "v"][..], &[&format!("{flag}=v")]] {
+                let error = Parsed::run_call(list).expect_err("rejected");
+
+                assert!(error.is::<Rejected>(), "{list:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn run_never_reads_a_flag_value_as_a_program_argument() {
+        for flag in [
+            "-p",
+            "--package",
+            "--bin",
+            "-F",
+            "--features",
+            "-j",
+            "--jobs",
+            "--profile",
+            "--color",
+        ] {
+            let parsed = Parsed::run_call(&[flag, "v", "x"]).expect("accepted");
+
+            assert_eq!(parsed.program_args, ["x"], "{flag}");
+        }
+
+        for flag in ["--all-features", "--no-default-features", "--keep-going"] {
+            let parsed = Parsed::run_call(&[flag, "x"]).expect("accepted");
+
+            assert_eq!(parsed.program_args, ["x"], "{flag}");
+        }
+    }
+
+    #[test]
+    fn run_rejects_what_it_reads_unlike_build() {
+        for list in [
+            &["-p", "a", "--package=b"][..],
+            &["-p"],
+            &["-p", "--release"],
+            &["--bin", "--release", "x"],
+            &["-rp", "app"],
+            &["-rj", "1", "x"],
+            &["-qp", "foo"],
+        ] {
+            let error = Parsed::run_call(list).expect_err("rejected");
+
+            assert!(error.is::<Rejected>(), "{list:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn run_keeps_the_program_arguments_out_of_the_cargo_arguments() {
+        for (list, cargo, program) in [
+            (
+                &["-p", "app", "--", "a", "b"][..],
+                &["-p", "app"][..],
+                &["a", "b"][..],
+            ),
+            (&["-p", "app", "a", "b"], &["-p", "app"], &["a", "b"]),
+            (
+                &["-j", "2", "x", "-p", "y"],
+                &["-j", "2"],
+                &["x", "-p", "y"],
+            ),
+            (
+                &["-Fa", "--jobs=2", "-", "x"],
+                &["-Fa", "--jobs=2"],
+                &["-", "x"],
+            ),
+            (&["--", "--", "a"], &[], &["--", "a"]),
+            (&["--release", "--bin", "app"], &["--bin", "app"], &[]),
+            (&["-vv", "x"], &["-vv"], &["x"]),
+            (&["-j2", "x"], &["-j2"], &["x"]),
+            (&["-pfoo", "x"], &["-pfoo"], &["x"]),
+        ] {
+            let parsed = Parsed::run_call(list).expect("accepted");
+
+            assert_eq!(parsed.cargo_args, cargo, "{list:?}");
+            assert_eq!(parsed.program_args, program, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn a_separator_after_the_first_program_argument_reaches_the_program() {
+        let parsed = Parsed::run_call(&["foo", "--", "a"]).expect("accepted");
+
+        assert!(parsed.cargo_args.is_empty());
+        assert_eq!(parsed.program_args, ["foo", "--", "a"]);
+    }
+
+    #[test]
+    fn run_exposes_the_packages_and_binaries_it_names() {
+        let parsed =
+            Parsed::run_call(&["-p", "a", "--bin", "x", "--bin=y", "z"]).expect("accepted");
+
+        assert_eq!(parsed.packages(), ["a"]);
+        assert_eq!(parsed.bins(), ["x", "y"]);
+        assert_eq!(parsed.program_args, ["z"]);
     }
 }

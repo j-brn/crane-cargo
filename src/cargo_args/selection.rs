@@ -1,5 +1,5 @@
-//! The packages a call selects, and how a `test` call turns them into one
-//! nextest filterset on the whole workspace.
+//! The packages a call selects, how a `test` call turns them into one
+//! nextest filterset on the whole workspace, and the binary a `run` call builds.
 
 use std::mem;
 use std::ops::Range;
@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::parsed::Parsed;
 use crate::filter::{self, SelectionPart};
 use crate::request::Subcommand;
-use crate::workspace::Member;
+use crate::workspace::{Binary, Member};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Selection {
@@ -94,6 +94,31 @@ impl Parsed {
 
         self.selection
             .add_package(&mut self.cargo_args, flag, package.to_owned());
+    }
+
+    /// The packages the call names with `-p`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "unused until the command has a run subcommand")
+    )]
+    pub(crate) fn packages(&self) -> &[String] {
+        &self.selection.packages
+    }
+
+    /// Completes the arguments of `run` so that cargo builds `binary`: with
+    /// `--bin` when the call names no binary, and with `-p` and its package
+    /// when the call names no package.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "unused until the command has a run subcommand")
+    )]
+    pub(crate) fn select_binary(&mut self, binary: &Binary) {
+        if self.bins().is_empty() {
+            self.cargo_args
+                .extend(["--bin".to_owned(), binary.name.clone()]);
+        }
+
+        self.default_package(&binary.package);
     }
 
     /// Rewrites the cargo arguments of `test` to build the whole workspace and
@@ -187,7 +212,7 @@ pub(super) fn insert_before_separator(args: &mut Vec<String>, tokens: Vec<String
 mod tests {
     use super::Parsed;
     use crate::request::Subcommand;
-    use crate::workspace::Member;
+    use crate::workspace::{Binary, Member};
 
     fn members() -> [Member; 2] {
         [
@@ -591,6 +616,26 @@ mod tests {
             result.default_package("a");
 
             assert_eq!(result.cargo_args, before, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn run_names_the_chosen_binary_and_its_package_unless_the_call_does() {
+        let binary = Binary::fixture("app", "pkg", false);
+
+        for (list, completed) in [
+            (&[][..], &["--bin", "app", "-p", "pkg"][..]),
+            (&["-p", "pkg", "--", "a"], &["-p", "pkg", "--bin", "app"]),
+            (&["--bin", "app", "x"], &["--bin", "app", "-p", "pkg"]),
+            (&["--bin=app", "-p", "pkg"], &["--bin=app", "-p", "pkg"]),
+        ] {
+            let mut parsed = Parsed::run_call(list).expect("accepted");
+            let program_args = parsed.program_args.clone();
+
+            parsed.select_binary(&binary);
+
+            assert_eq!(parsed.cargo_args, completed, "{list:?}");
+            assert_eq!(parsed.program_args, program_args, "{list:?}");
         }
     }
 }
