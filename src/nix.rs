@@ -122,7 +122,7 @@ impl Plan {
     ///
     /// Fails when `nix eval` fails or its answer is not a valid plan.
     pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Self> {
-        let attribute = format!(".#legacyPackages.{system}.crane-cargo.plan");
+        let attribute = format!(".#lib.crane-cargo.{system}.plan");
         let output = process::stdout(
             Command::new("nix")
                 .args(["eval", "--json", &attribute, "--apply"])

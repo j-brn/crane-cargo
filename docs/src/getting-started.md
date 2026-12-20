@@ -24,7 +24,7 @@ Call `mkRustWorkspace` in the project's flake and expose what you want:
     in
     {
       checks.x86_64-linux = { inherit (workspace.checks) clippy fmt nextest; };
-      legacyPackages.x86_64-linux.crane-cargo = { inherit (workspace) plan bases; };
+      lib.crane-cargo.x86_64-linux = { inherit (workspace) plan bases; };
       devShells.x86_64-linux.default = pkgs.mkShell {
         packages = [ workspace.cli pkgs.cargo pkgs.git pkgs.nix ];
       };
@@ -34,7 +34,7 @@ Call `mkRustWorkspace` in the project's flake and expose what you want:
 
 The command needs:
 
-- `plan` and `bases` at exactly `legacyPackages.<system>.crane-cargo`;
+- `plan` and `bases` at exactly `lib.crane-cargo.<system>`;
 - a git repository, with the project's flake in the working directory;
 - `nix` with flakes, `git` and `cargo` on the `PATH`.
 

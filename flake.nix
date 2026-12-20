@@ -84,9 +84,14 @@
         };
     in
     {
-      lib.mkRustWorkspace = import ./nix/workspace.nix {
-        inherit mkCraneLib;
-        cliSource = crateSource;
+      lib = {
+        mkRustWorkspace = import ./nix/workspace.nix {
+          inherit mkCraneLib;
+          cliSource = crateSource;
+        };
+        crane-cargo = forAllSystems (system: {
+          inherit (ownWorkspace nixpkgs.legacyPackages.${system}) plan bases;
+        });
       };
 
       checks = forAllSystems (
@@ -120,12 +125,6 @@
             ;
         }
       );
-
-      legacyPackages = forAllSystems (system: {
-        crane-cargo = {
-          inherit (ownWorkspace nixpkgs.legacyPackages.${system}) plan bases;
-        };
-      });
 
       packages = forAllSystems (system: {
         default = (ownWorkspace nixpkgs.legacyPackages.${system}).cli;

@@ -250,7 +250,7 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
         &[
             "eval",
             "--raw",
-            &format!(".#legacyPackages.{}.crane-cargo.bases", system(&repo)),
+            &format!(".#lib.crane-cargo.{}.bases", system(&repo)),
             "--apply",
             "bases: (bases { subcommand = \"clippy\"; profile = \"dev\"; }).drvPath",
         ],

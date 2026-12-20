@@ -67,14 +67,13 @@
         system: crane-cargo.lib.mkRustWorkspace (workspaceArgs nixpkgs.legacyPackages.${system});
     in
     {
-      lib = { inherit workspaceArgs; };
+      lib = {
+        inherit workspaceArgs;
+        crane-cargo = forAllSystems (system: {
+          inherit (workspace system) plan bases;
+        });
+      };
 
       checks = forAllSystems (system: (workspace system).checks);
-
-      legacyPackages = forAllSystems (system: {
-        crane-cargo = {
-          inherit (workspace system) plan bases;
-        };
-      });
     };
 }

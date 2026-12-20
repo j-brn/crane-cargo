@@ -11,7 +11,7 @@ in
   /**
     The derivation a request's `base` names, with notes for the user: `null`,
     a base derivation, or `{ flake = ref; }`, whose
-    `legacyPackages.<system>.crane-cargo.bases` gives the base of `subcommand`
+    `lib.crane-cargo.<system>.bases` gives the base of `subcommand`
     in `profile`. A flake without that attribute names no base.
   */
   candidate =
@@ -22,8 +22,7 @@ in
     }:
     let
       bases =
-        (builtins.getFlake base.flake).legacyPackages.${pkgs.stdenv.hostPlatform.system}.crane-cargo.bases
-          or null;
+        (builtins.getFlake base.flake).lib.crane-cargo.${pkgs.stdenv.hostPlatform.system}.bases or null;
       fromFlake =
         if bases == null then
           {
