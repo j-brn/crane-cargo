@@ -1,5 +1,5 @@
-//! `crane-cargo` runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the
-//! Nix sandbox.
+//! `crane-cargo` runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through
+//! crane in the Nix sandbox.
 
 mod after_run;
 mod base_choice;

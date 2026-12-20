@@ -10,7 +10,8 @@ use crate::request::Subcommand;
 
 const GUARD: &str = "guard";
 
-/// Runs cargo test, build, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox.
+/// Runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through crane in the
+/// Nix sandbox.
 #[derive(Parser, Debug)]
 #[command(name = "crane-cargo", version, about)]
 pub(crate) struct Cli {

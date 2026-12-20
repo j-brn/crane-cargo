@@ -1,13 +1,15 @@
 # Bases and the guard
 
-Every run starts from a base.
+Every run except `llvm-cov` and `tarpaulin` starts from a base.
 
 - The dependency base holds the compiled dependencies.
 - A workspace base also holds the workspace crates compiled at some revision. A run after a small edit then compiles only the members the edit touches and what depends on them.
 
+A `cargoToml` path in `commonArgs` makes the dependency base depend on the raw manifest, comments included. Set `pname` and `version` instead, for example `version = (lib.importTOML ./Cargo.toml).workspace.package.version`.
+
 ## Choosing a base
 
-`test`, `build` and `clippy` pick a workspace base themselves and print a note naming it. The command keeps one recorded base per base kind and profile under `.git/crane-cargo/`, with a link that holds it in the Nix store. The base kind is `test-build` for `test` and `build`, and `clippy` for `clippy`. Each worktree has its own recorded bases.
+`test`, `build`, `run` and `clippy` pick a workspace base themselves and print a note naming it. The command keeps one recorded base per base kind and profile under `.git/crane-cargo/`, with a link that holds it in the Nix store. The base kind is `test-build` for `test`, `build` and `run`, and `clippy` for `clippy`. `check` and `doc` always start from the dependency base. `llvm-cov` and `tarpaulin` inherit no compiled artifacts and compile in their own target directory. Each worktree has its own recorded bases.
 
 On a clean tree a call first plans without a workspace base, which is the plan `nix flake check` builds.
 
@@ -17,7 +19,7 @@ On a clean tree a call first plans without a workspace base, which is the plan `
 
 On a dirty tree, which includes files `--add-untracked` just added, a call tries the recorded base, then the base at `HEAD`. When neither can be used it goes on with the dependency base and the note says why.
 
-A recorded base is usable when its revision is `HEAD` or an ancestor of it and its outputs are still in the Nix store. A base from another branch, or from before a rebase or an amend, is not used. A revision whose `flake.nix` or `flake.lock` differ from the working tree's is skipped without evaluating its flake, so an uncommitted flake edit never has the committed flake evaluated and built. A base that fails to build is skipped by later calls until a base at that revision is recorded or another base fails to build.
+A recorded base is usable when its revision is `HEAD` or an ancestor of it and its outputs are still in the Nix store. A base from another branch, or from before a rebase or an amend, is not used. A revision whose `flake.nix` or `flake.lock` differ from the working tree's is skipped without evaluating its flake, so an uncommitted flake edit never has the committed flake evaluated and built. A base that fails to build, even for a transient reason, is skipped by later calls until a base at that revision is recorded or another base fails to build.
 
 A call records the base it picked. On a clean tree it also records the tree's own base once that is built, for example by `nix flake check` or by `test` without arguments. Until then the recorded base may lag behind `HEAD`.
 

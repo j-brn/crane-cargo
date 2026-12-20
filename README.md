@@ -1,6 +1,6 @@
 # crane-cargo
 
-crane-cargo is a Nix library on top of [crane](https://github.com/ipetkov/crane) and a command for the dev shell. A project flake calls `mkRustWorkspace` once and gets its checks, and `crane-cargo` stands in for `cargo test`, `build`, `clippy`, `doc`, `llvm-cov` and `tarpaulin` while crane builds in the Nix sandbox.
+crane-cargo is a Nix library on top of [crane](https://github.com/ipetkov/crane) and a command for the dev shell. A project flake calls `mkRustWorkspace` once and gets its checks, and `crane-cargo` stands in for `cargo test`, `build`, `run`, `check`, `clippy`, `doc`, `llvm-cov` and `tarpaulin` while crane builds in the Nix sandbox.
 
 Documentation: <https://j-brn.github.io/crane-cargo/>
 

@@ -1,10 +1,10 @@
 # The command
 
 ```
-crane-cargo test   [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
-crane-cargo clippy [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
-crane-cargo build  [--base <rev>|none] [--add-untracked] [cargo build args]
-crane-cargo run    [--base <rev>|none] [--add-untracked] [cargo run args] [-- program args]
+crane-cargo test      [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
+crane-cargo clippy    [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
+crane-cargo build     [--base <rev>|none] [--add-untracked] [cargo build args]
+crane-cargo run       [--base <rev>|none] [--add-untracked] [cargo run args] [-- program args]
 crane-cargo check     [--rerun] [--add-untracked] [cargo check args]
 crane-cargo doc       [--add-untracked] [cargo doc args]
 crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
@@ -53,6 +53,8 @@ Doctests run only when the call tests the whole workspace and nothing narrows it
 | `doc` | `<target directory>/doc`, replaced. It always passes `--no-deps`. |
 | `llvm-cov` | `<target directory>/llvm-cov`, replaced; see below. |
 | `tarpaulin` | `<target directory>/tarpaulin`, replaced, with `cobertura.xml` and `tarpaulin-report.html`. |
+
+`run` starts the binary of the `-p` package, else of the default members: the one chosen by `--bin`, then the `default-run` target, then the only binary. The program's arguments start at the first argument that is not a flag, or after a literal `--`.
 
 The `llvm-cov` directory holds:
 
