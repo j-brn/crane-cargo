@@ -103,6 +103,10 @@
         in
         {
           inherit (workspace) cli;
+          cargo-wrapper = import ./tests/cargo-wrapper-checks.nix {
+            inherit pkgs workspace;
+            craneLib = mkCraneLib pkgs;
+          };
           inherit (workspace.checks)
             clippy
             fmt
@@ -135,14 +139,15 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          workspace = ownWorkspace pkgs;
         in
         {
           default = (pkgs.mkShell.override { stdenv = moldStdenv pkgs; }) {
             CRANE_CARGO_LLVM_COV_FLAGS = llvmCovRoutingTable;
-            CRANE_CARGO_REAL_CARGO = pkgs.lib.getExe pkgs.cargo;
+            CRANE_CARGO_REAL_CARGO = workspace.cargo.realCargo;
             packages = [
-              self.packages.${system}.default
-              pkgs.cargo
+              workspace.cli
+              workspace.cargo
               pkgs.cargo-nextest
               pkgs.rustc
               pkgs.clippy

@@ -5,8 +5,9 @@ let
 in
 /**
   Builds the checks of a cargo workspace through the caller's `craneLib` and
-  returns them with `plan` and `bases` for the crane-cargo command and the
-  command itself as `cli`. `nix/options.nix` describes the arguments.
+  returns them with `plan` and `bases` for the crane-cargo command, the
+  command itself as `cli` and the command as a `cargo` wrapper.
+  `nix/options.nix` describes the arguments.
 */
 {
   craneLib,
@@ -28,6 +29,14 @@ let
     inherit lib;
     craneLib = mkCraneLib pkgs;
     src = cliSource;
+  };
+  cargo = import ./cargo-wrapper.nix {
+    inherit
+      lib
+      pkgs
+      craneLib
+      cli
+      ;
   };
   srcArgs = commonArgs // {
     inherit src;
@@ -75,5 +84,5 @@ in
     optionalChecks
     ;
   inherit (planned) plan bases;
-  inherit cli;
+  inherit cli cargo;
 }

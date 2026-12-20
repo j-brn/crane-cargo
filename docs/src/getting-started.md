@@ -26,7 +26,7 @@ Call `mkRustWorkspace` in the project's flake and expose what you want:
       checks.x86_64-linux = { inherit (workspace.checks) clippy fmt nextest; };
       lib.crane-cargo.x86_64-linux = { inherit (workspace) plan bases; };
       devShells.x86_64-linux.default = pkgs.mkShell {
-        packages = [ workspace.cli pkgs.cargo pkgs.git pkgs.nix ];
+        packages = [ workspace.cli workspace.cargo pkgs.git pkgs.nix ];
       };
     };
 }
@@ -36,6 +36,7 @@ The command needs:
 
 - `plan` and `bases` at exactly `lib.crane-cargo.<system>`;
 - a git repository, with the project's flake in the working directory;
-- `nix` with flakes, `git` and `cargo` on the `PATH`.
+- `nix` with flakes and `git` on the `PATH`;
+- `workspace.cargo` in a `pkgs.mkShell` dev shell, not `craneLib.devShell`, which puts crane's own cargo first on the `PATH`.
 
 The other arguments are listed in the [reference](reference.md).

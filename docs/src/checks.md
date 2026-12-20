@@ -8,6 +8,7 @@
 | `optionalChecks` | `doc`, `llvmCov`, `tarpaulin`, `audit`, `deny`, `taploFmt` |
 | `plan`, `bases` | Functions the command evaluates. |
 | `cli` | The `crane-cargo` binary. |
+| `cargo` | The `crane-cargo` binary as `cargo`: it hands what it does not serve to the toolchain's cargo. |
 
 Expose the checks you want in the flake's `checks`, and merge the optional ones you want into them:
 
