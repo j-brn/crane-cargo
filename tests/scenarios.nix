@@ -31,6 +31,7 @@ let
 
   noCheck = workspaceWith { commonArgs.doCheck = false; };
   extraArgs = workspaceWith { commonArgs.cargoExtraArgs = "--features x"; };
+  ownPostBuild = workspaceWith { commonArgs.postBuild = "echo mine"; };
   partitioned = workspaceWith { checkArgs.partitions = 2; };
   partitionedRun =
     builtins.head
@@ -269,6 +270,11 @@ let
       has "doc --locked --no-deps -p leaf" (commandOf docNoDeps.run)
       && !(has "--no-deps --no-deps" (commandOf docNoDeps.run))
     ) "a --no-deps in the doc arguments is passed twice";
+    assert lib.assertMsg (
+      has "cargoWithProfile check --locked --features x --workspace\n" extraArgs.checks.deps.postBuild
+      && !has "--all-targets" extraArgs.checks.deps.postBuild
+      && has "check --locked --workspace\necho mine" ownPostBuild.checks.deps.postBuild
+    ) "the dependency base does not run check without --all-targets";
     assert lib.assertMsg (
       has "cargoWithProfile check --locked --features x -p leaf" (commandOf checkLeaf.run)
       && checkLeaf.artifacts.drvPath == extraArgs.checks.deps.drvPath

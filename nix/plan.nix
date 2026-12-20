@@ -25,8 +25,23 @@ let
     cargoArgs = [ ];
   };
 
+  checkCommand = args: "cargoWithProfile check ${args.cargoExtraArgs} ${args.cargoCheckExtraArgs}";
+
+  # crane checks with `--all-targets`, which builds dependencies with the features
+  # dev-dependencies enable. `check` does not, so it would compile them again.
+  # `postBuild` survives a consumer overriding the build command.
   deps =
-    profile: craneLib.buildDepsOnly (srcArgs // builderArgs.craneArgs "deps" (defaultRequest profile));
+    profile:
+    let
+      args = srcArgs // builderArgs.craneArgs "deps" (defaultRequest profile);
+      checkCall = builderArgs.craneArgs "check" (defaultRequest profile);
+    in
+    craneLib.buildDepsOnly (
+      args
+      // {
+        postBuild = "${checkCommand checkCall}\n" + (args.postBuild or "");
+      }
+    );
 
   testBuild =
     profile:
@@ -125,7 +140,7 @@ let
       // {
         cargoArtifacts = deps profile;
         pnameSuffix = "-check";
-        buildPhaseCargoCommand = "cargoWithProfile check ${args.cargoExtraArgs} ${args.cargoCheckExtraArgs}";
+        buildPhaseCargoCommand = checkCommand args;
       }
       // withoutArtifacts
       // args

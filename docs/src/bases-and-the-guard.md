@@ -2,7 +2,7 @@
 
 Every run except `llvm-cov` and `tarpaulin` starts from a base.
 
-- The dependency base holds the compiled dependencies.
+- The dependency base holds the compiled dependencies. It also runs `check` without `--all-targets`, so a dependency is compiled a second time when a dev-dependency enables other features on it.
 - A workspace base also holds the workspace crates compiled at some revision. A run after a small edit then compiles only the members the edit touches and what depends on them.
 
 A `cargoToml` path in `commonArgs` makes the dependency base depend on the raw manifest, comments included. Set `pname` and `version` instead, for example `version = (lib.importTOML ./Cargo.toml).workspace.package.version`.

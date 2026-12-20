@@ -22,7 +22,7 @@
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
 - Ctrl-C during a copy can leave a `.crane-cargo-*` file in `target/<profile>/`, or a `.doc.new`, `.llvm-cov.new` or `.tarpaulin.new` directory in `target/`.
 - A cached `check` or `clippy` pass does not replay its warnings.
-- `build -p x`, `clippy -p x` and `check` compile again each dependency whose features differ from the dependency base. For `check` that also holds in a member directory, and when a dev-dependency enables other features, since the dependency base is built with `--all-targets` and `check` defaults to `--workspace` alone.
+- `build -p x`, `clippy -p x` and `check` compile again each dependency whose features differ from the dependency base. For `check` that also holds in a member directory.
 - `llvm-cov` and `tarpaulin` compile the dependencies on every new run.
 - A missed `--fail-under-*` threshold fails the call and leaves no reports; the summary is in the build log.
 - `llvm-cov nextest` runs in the dev and release profiles only.
