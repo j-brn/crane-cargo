@@ -2,6 +2,7 @@
 
 use std::env;
 use std::path::Path;
+use std::process::Command;
 
 use anyhow::{Result, bail};
 
@@ -10,14 +11,15 @@ use crate::base_choice::{self, Chosen};
 use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
-use crate::install;
+use crate::install::{self, Installed};
 use crate::nix::{self, Derivation, Mode, Offer, OutLink, Plan};
+use crate::process;
 use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::request::{Base, Request, Subcommand};
 use crate::run_lock;
 use crate::working_tree::{self, FlakeDir, WorkingTree};
-use crate::workspace::Workspace;
+use crate::workspace::{Binary, Workspace};
 
 struct Call {
     subcommand: Subcommand,
@@ -27,12 +29,15 @@ struct Call {
     flake_dir: FlakeDir,
     workspace: Workspace,
     system: String,
+    binary: Option<Binary>,
 }
 
 /// Runs `subcommand` with its own flags and the arguments for cargo, or hands
 /// the call to the real cargo: when invoked as `cargo` with a rejected
 /// argument, before looking for a project, and outside a crane-cargo project
 /// under both names, whatever the arguments.
+///
+/// A `run` call ends by replacing this process with the program it built.
 ///
 /// # Errors
 ///
@@ -47,47 +52,20 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
         real_cargo::hand_over(Reason::RejectedArguments)?;
     }
 
-    let Some(Project {
-        tree,
-        flake_dir,
-        system,
-    }) = project()?
-    else {
+    let Some(project) = project()? else {
         return real_cargo::hand_over(Reason::NotAProject);
     };
-    let mut parsed = parsed?;
-    let workspace = Workspace::load(Path::new("."))?;
-
-    if let Some(member) = workspace.member_at(&env::current_dir()?) {
-        parsed.default_package(&member.name);
-    }
-
-    let base = match own.base {
-        BaseFlag::Automatic => BaseFlag::Automatic,
-        BaseFlag::None => BaseFlag::None,
-        BaseFlag::Revision(revision) => BaseFlag::Revision(resolve_base(&tree, &revision)?),
-    };
-    let call = Call {
-        subcommand,
-        own: OwnFlags {
-            base,
-            changed: own.changed,
-            rerun: own.rerun,
-            add_untracked: own.add_untracked,
-        },
-        parsed,
-        tree,
-        flake_dir,
-        workspace,
-        system,
-    };
+    let call = Call::open(subcommand, own, parsed?, project)?;
     let (request, chosen) = call.plan_with_untracked()?;
 
     for note in &chosen.plan.notes {
         eprintln!("note: {}", printable(note));
     }
 
-    call.execute(&request, chosen)
+    match call.execute(&request, chosen)? {
+        Some(mut program) => process::replace(&mut program),
+        None => Ok(()),
+    }
 }
 
 struct Project {
@@ -146,10 +124,68 @@ fn printable(text: &str) -> String {
 }
 
 impl Call {
+    fn open(
+        subcommand: Subcommand,
+        own: OwnFlags,
+        mut parsed: Parsed,
+        project: Project,
+    ) -> Result<Self> {
+        let workspace = Workspace::load(Path::new("."))?;
+        let binary = match subcommand {
+            Subcommand::Run => {
+                let package = parsed.packages().first().map(String::as_str);
+                let binary = workspace.binary_to_run(package, parsed.bins())?.clone();
+
+                parsed.select_binary(&binary);
+
+                Some(binary)
+            }
+            Subcommand::Test
+            | Subcommand::Build
+            | Subcommand::Clippy
+            | Subcommand::Doc
+            | Subcommand::LlvmCov
+            | Subcommand::Tarpaulin => {
+                if let Some(member) = workspace.member_at(&env::current_dir()?) {
+                    parsed.default_package(&member.name);
+                }
+
+                None
+            }
+        };
+        let base = match own.base {
+            BaseFlag::Automatic => BaseFlag::Automatic,
+            BaseFlag::None => BaseFlag::None,
+            BaseFlag::Revision(revision) => {
+                BaseFlag::Revision(resolve_base(&project.tree, &revision)?)
+            }
+        };
+
+        Ok(Self {
+            subcommand,
+            own: OwnFlags {
+                base,
+                changed: own.changed,
+                rerun: own.rerun,
+                add_untracked: own.add_untracked,
+            },
+            parsed,
+            tree: project.tree,
+            flake_dir: project.flake_dir,
+            workspace,
+            system: project.system,
+            binary,
+        })
+    }
+
     fn plan_with_untracked(&self) -> Result<(Request, Chosen)> {
         let planned = self.plan()?;
-        let untracked =
-            working_tree::seen_by_build(&self.tree.untracked()?, &planned.1.plan.source_entries);
+        let untracked = working_tree::seen_by_build(
+            &self
+                .tree
+                .untracked_outside(&self.workspace.target_directory)?,
+            &planned.1.plan.source_entries,
+        );
         if untracked.is_empty() {
             return Ok(planned);
         }
@@ -206,17 +242,17 @@ impl Call {
                 | Subcommand::Clippy
                 | Subcommand::Doc
                 | Subcommand::LlvmCov
-                | Subcommand::Tarpaulin,
+                | Subcommand::Tarpaulin
+                | Subcommand::Run,
                 _,
             ) => None,
         };
-        let request = Request {
-            subcommand: self.subcommand,
-            profile: parsed.profile,
-            cargo_args: parsed.cargo_args,
+        let request = Request::new(
+            self.subcommand,
+            parsed.profile,
+            parsed.cargo_args,
             doctest_args,
-            base: None,
-        };
+        );
 
         Ok((request, notes))
     }
@@ -244,10 +280,9 @@ impl Call {
     }
 
     fn evaluate(&self, request: &Request, base: Option<&Base>) -> Result<Plan> {
-        let request = Request {
-            base: base.cloned(),
-            ..request.clone()
-        };
+        let mut request = request.clone();
+
+        request.base = base.cloned();
 
         Plan::evaluate(&self.system, &request)
     }
@@ -268,7 +303,7 @@ impl Call {
         Ok(filterset)
     }
 
-    fn execute(&self, request: &Request, chosen: Chosen) -> Result<()> {
+    fn execute(&self, request: &Request, chosen: Chosen) -> Result<Option<Command>> {
         let chosen = chosen.build_artifacts(
             &self.tree.crane_cargo_dir()?,
             self.subcommand,
@@ -276,18 +311,18 @@ impl Call {
             |base| self.evaluate(request, base),
         )?;
         let plan = &chosen.plan;
-
-        match AfterRun::of(self.subcommand) {
-            AfterRun::CachedPass => self.run_cached(plan),
-            AfterRun::Binaries => self.install_binaries(plan),
+        let program = match AfterRun::of(self.subcommand) {
+            AfterRun::CachedPass => self.run_cached(plan).map(|()| None),
+            AfterRun::Binaries => self.print_installed_binaries(plan).map(|()| None),
+            AfterRun::Program => self.program(plan).map(Some),
             AfterRun::Directory { from, to, print } => {
-                self.install_directory(plan, from, to, print)
+                self.install_directory(plan, from, to, print).map(|()| None)
             }
         }?;
 
         chosen.keep_tree_base();
 
-        Ok(())
+        Ok(program)
     }
 
     fn run_cached(&self, plan: &Plan) -> Result<()> {
@@ -324,16 +359,41 @@ impl Call {
         Ok(())
     }
 
-    fn install_binaries(&self, plan: &Plan) -> Result<()> {
+    fn install_binaries(&self, plan: &Plan) -> Result<Vec<Installed>> {
         let target = &self.workspace.target_directory;
+        let mut installed = Vec::new();
 
         for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
-            for installed in install::binaries(&output, &plan.profile_dir, target)? {
-                println!("installed {}", printable(&installed.display().to_string()));
-            }
+            installed.extend(install::binaries(&output, &plan.profile_dir, target)?);
+        }
+
+        Ok(installed)
+    }
+
+    fn print_installed_binaries(&self, plan: &Plan) -> Result<()> {
+        for installed in self.install_binaries(plan)? {
+            println!(
+                "installed {}",
+                printable(&installed.path.display().to_string())
+            );
         }
 
         Ok(())
+    }
+
+    fn program(&self, plan: &Plan) -> Result<Command> {
+        let binary = self
+            .binary
+            .as_ref()
+            .expect("Call::open chooses the binary of every run call");
+        let installed = self.install_binaries(plan)?;
+        let mut program = Command::new(install::binary(&installed, &binary.name)?);
+
+        program
+            .args(&self.parsed.program_args)
+            .envs(binary.environment(&real_cargo::path()?));
+
+        Ok(program)
     }
 
     fn install_directory(

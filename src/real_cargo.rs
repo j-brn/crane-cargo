@@ -4,6 +4,7 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -68,10 +69,12 @@ pub(crate) fn hand_over(reason: Reason) -> Result<()> {
         return Ok(());
     }
 
-    process::replace(Command::new(path()?).args(env::args_os().skip(1))).map(|never| match never {})
+    process::replace(Command::new(path()?).args(env::args_os().skip(1)))
 }
 
-/// The real cargo: `CRANE_CARGO_REAL_CARGO` when set, else `cargo` on `PATH`.
+/// The real cargo: `CRANE_CARGO_REAL_CARGO` when set, else the first `cargo`
+/// on `PATH` that is not this program, by its absolute path, or the bare name
+/// `cargo` when there is none.
 ///
 /// # Errors
 ///
@@ -83,13 +86,25 @@ pub(crate) fn path() -> Result<PathBuf> {
         .and_then(fs::canonicalize)
         .context("cannot find the path of crane-cargo")?;
 
-    path_for(Invoked::current(), env::var_os(VARIABLE), &itself)
+    path_for(
+        Invoked::current(),
+        env::var_os(VARIABLE),
+        env::var_os("PATH").as_deref(),
+        &itself,
+    )
 }
 
-fn path_for(invoked: Invoked, variable: Option<OsString>, itself: &Path) -> Result<PathBuf> {
+fn path_for(
+    invoked: Invoked,
+    variable: Option<OsString>,
+    search: Option<&OsStr>,
+    itself: &Path,
+) -> Result<PathBuf> {
     let Some(value) = variable else {
         return match invoked {
-            Invoked::CraneCargo => Ok("cargo".into()),
+            Invoked::CraneCargo => Ok(search
+                .and_then(|search| on_path(search, itself))
+                .unwrap_or_else(|| "cargo".into())),
             Invoked::Cargo => {
                 bail!("crane-cargo runs as cargo and needs {VARIABLE} to name the real cargo")
             }
@@ -101,19 +116,36 @@ fn path_for(invoked: Invoked, variable: Option<OsString>, itself: &Path) -> Resu
         bail!("{VARIABLE} must name the real cargo by an absolute path");
     }
 
-    if fs::canonicalize(&path).is_ok_and(|real| real == itself) {
+    if is_itself(&path, itself) {
         bail!("{VARIABLE} names crane-cargo itself, not the real cargo");
     }
 
     Ok(path)
 }
 
+/// The first executable file `cargo` in the absolute directories of `search`,
+/// a `PATH` value, that is not `itself`.
+fn on_path(search: &OsStr, itself: &Path) -> Option<PathBuf> {
+    env::split_paths(search)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join("cargo"))
+        .find(|cargo| {
+            fs::metadata(cargo)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                && !is_itself(cargo, itself)
+        })
+}
+
+fn is_itself(path: &Path, itself: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|real| real == itself)
+}
+
 #[cfg(test)]
 mod tests {
     use std::env;
     use std::ffi::OsStr;
-    use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
     use super::{Invoked, Reason, VARIABLE, goes_to_real_cargo, path_for};
@@ -125,7 +157,7 @@ mod tests {
     }
 
     fn error(invoked: Invoked, variable: Option<&str>) -> String {
-        path_for(invoked, variable.map(Into::into), &itself())
+        path_for(invoked, variable.map(Into::into), None, &itself())
             .expect_err("no real cargo")
             .to_string()
     }
@@ -200,18 +232,48 @@ mod tests {
     fn the_variable_names_the_real_cargo_under_both_names() {
         for invoked in [Invoked::CraneCargo, Invoked::Cargo] {
             assert_eq!(
-                path_for(invoked, Some("/real/cargo".into()), &itself()).expect("a path"),
+                path_for(invoked, Some("/real/cargo".into()), None, &itself()).expect("a path"),
                 Path::new("/real/cargo")
             );
         }
     }
 
     #[test]
-    fn without_the_variable_crane_cargo_takes_cargo_from_the_path() {
+    fn without_the_variable_crane_cargo_takes_the_first_other_cargo_on_the_path() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let [link, plain, real] = ["link", "plain", "real"].map(|name| root.path().join(name));
+
+        for directory in [&link, &plain, &real] {
+            fs::create_dir(directory).expect("create directory");
+        }
+
+        symlink(itself(), link.join("cargo")).expect("create link");
+        fs::write(plain.join("cargo"), "").expect("write file");
+        fs::write(real.join("cargo"), "").expect("write file");
+        fs::set_permissions(real.join("cargo"), Permissions::from_mode(0o755))
+            .expect("make executable");
+
+        let search = env::join_paths([
+            Path::new("relative"),
+            link.as_path(),
+            plain.as_path(),
+            real.as_path(),
+        ])
+        .expect("a search path");
+
         assert_eq!(
-            path_for(Invoked::CraneCargo, None, &itself()).expect("a path"),
-            Path::new("cargo")
+            path_for(Invoked::CraneCargo, None, Some(&search), &itself()).expect("a path"),
+            real.join("cargo")
         );
+
+        let search = env::join_paths([&link, &plain]).expect("a search path");
+
+        for search in [Some(search.as_os_str()), None] {
+            assert_eq!(
+                path_for(Invoked::CraneCargo, None, search, &itself()).expect("a path"),
+                Path::new("cargo")
+            );
+        }
     }
 
     #[test]

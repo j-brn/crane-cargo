@@ -145,6 +145,14 @@ pub(crate) enum Invocation {
         after_help = "Every other argument goes to cargo build."
     )]
     Build(BasedArgs),
+    /// Build one binary through crane, copy it into the target directory and run it.
+    #[command(
+        name = Subcommand::Run.name(),
+        visible_alias = "r",
+        after_help = "Every other argument goes to cargo run. The program's arguments start at the\n\
+                      first argument that is not a flag, or after a literal --."
+    )]
+    Run(BasedArgs),
     /// Run cargo clippy through crane.
     #[command(
         name = Subcommand::Clippy.name(),
@@ -224,6 +232,7 @@ impl Invocation {
                 args.rerun,
             ),
             Self::Build(args) => (Subcommand::Build, args.split(), false, false),
+            Self::Run(args) => (Subcommand::Run, args.split(), false, false),
             Self::Clippy(args) => (Subcommand::Clippy, args.based.split(), false, args.rerun),
             Self::Doc(call) => (Subcommand::Doc, call.split(), false, false),
             Self::LlvmCov(call) => (Subcommand::LlvmCov, call.split(), false, false),
@@ -426,6 +435,7 @@ mod tests {
             split(&["crane-cargo", "clippy", "--", "-D", "warnings"]).2,
             ["--", "-D", "warnings"]
         );
+        assert_eq!(split(&["crane-cargo", "run", "foo", "--"]).2, ["foo", "--"]);
     }
 
     #[test]
@@ -436,6 +446,7 @@ mod tests {
                 &["--base", "--changed", "--rerun", "--add-untracked"][..],
             ),
             (Subcommand::Build, &["--base", "--add-untracked"]),
+            (Subcommand::Run, &["--base", "--add-untracked"]),
             (
                 Subcommand::Clippy,
                 &["--base", "--rerun", "--add-untracked"],
@@ -467,6 +478,7 @@ mod tests {
         for (short, subcommand) in [
             ("b", Subcommand::Build),
             ("d", Subcommand::Doc),
+            ("r", Subcommand::Run),
             ("t", Subcommand::Test),
         ] {
             assert_eq!(split(&["crane-cargo", short]).0, subcommand);
@@ -482,8 +494,10 @@ mod tests {
             (Some("doc"), FirstArgument::Call),
             (Some("llvm-cov"), FirstArgument::Call),
             (Some("tarpaulin"), FirstArgument::Call),
+            (Some("run"), FirstArgument::Call),
             (Some("b"), FirstArgument::Call),
             (Some("d"), FirstArgument::Call),
+            (Some("r"), FirstArgument::Call),
             (Some("t"), FirstArgument::Call),
             (Some("guard"), FirstArgument::Guard),
             (Some("help"), FirstArgument::TopLevel),
@@ -495,8 +509,6 @@ mod tests {
             (Some("+nightly"), FirstArgument::Unknown),
             (Some("check"), FirstArgument::Unknown),
             (Some("c"), FirstArgument::Unknown),
-            (Some("run"), FirstArgument::Unknown),
-            (Some("r"), FirstArgument::Unknown),
         ] {
             assert_eq!(
                 FirstArgument::of(argument.map(OsStr::new)),

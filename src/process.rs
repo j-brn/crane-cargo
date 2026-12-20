@@ -1,6 +1,5 @@
 //! Running an external program, reading its output, or replacing this process with it.
 
-use std::convert::Infallible;
 use std::io::{self, Write};
 use std::process::{Command, Output, Stdio};
 
@@ -42,8 +41,8 @@ pub(crate) fn stdout_live(command: &mut Command) -> Result<Vec<u8>> {
 /// # Errors
 ///
 /// Returns only when standard output cannot be flushed or the program cannot
-/// start.
-pub(crate) fn replace(command: &mut Command) -> Result<Infallible> {
+/// start, and then with that error.
+pub(crate) fn replace(command: &mut Command) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
     io::stdout()

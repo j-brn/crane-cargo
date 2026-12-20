@@ -15,6 +15,8 @@ pub(crate) enum AfterRun {
     CachedPass,
     /// Copy the binaries into the profile directory of the target directory.
     Binaries,
+    /// Copy the binaries as `Binaries` does, then start the program.
+    Program,
     /// Replace `to` in the target directory with a copy of `from` in the
     /// output, or of the whole output when `from` is `None`, and print the
     /// file `print` of the copy if there is one.
@@ -31,6 +33,7 @@ impl AfterRun {
         match subcommand {
             Subcommand::Test | Subcommand::Clippy => Self::CachedPass,
             Subcommand::Build => Self::Binaries,
+            Subcommand::Run => Self::Program,
             Subcommand::Doc => Self::Directory {
                 from: Some(DOC_SOURCE),
                 to: DOC_DIR,
@@ -69,6 +72,7 @@ mod tests {
     fn each_subcommand_knows_what_follows_its_run() {
         assert_eq!(AfterRun::of(Subcommand::Test), AfterRun::CachedPass);
         assert_eq!(AfterRun::of(Subcommand::Build), AfterRun::Binaries);
+        assert_eq!(AfterRun::of(Subcommand::Run), AfterRun::Program);
         assert_eq!(
             AfterRun::of(Subcommand::Doc),
             AfterRun::Directory {

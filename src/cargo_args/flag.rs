@@ -283,34 +283,26 @@ fn subcommand_rejection(subcommand: Subcommand, name: &str) -> Option<String> {
         (Subcommand::Tarpaulin, "--print-rust-flags" | "--print-rustdoc-flags") => {
             "it prints and exits without a report"
         }
+        (Subcommand::Run, "--example") => "only binaries run outside the sandbox",
+        (
+            Subcommand::Run,
+            "--lib"
+            | "--bins"
+            | "--examples"
+            | "--test"
+            | "--tests"
+            | "--bench"
+            | "--benches"
+            | "--all-targets"
+            | "--workspace"
+            | "--all"
+            | "--exclude"
+            | "--future-incompat-report",
+        ) => "cargo run does not take it",
         _ => return None,
     };
 
     Some(reason.to_owned())
-}
-
-/// Why `run` rejects the flag `name` that `build` takes, if it does.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "unused until the command has a run subcommand")
-)]
-pub(super) fn run_rejection(name: &str) -> Option<&'static str> {
-    match name {
-        "--example" => Some("only binaries run outside the sandbox"),
-        "--lib"
-        | "--bins"
-        | "--examples"
-        | "--test"
-        | "--tests"
-        | "--bench"
-        | "--benches"
-        | "--all-targets"
-        | "--workspace"
-        | "--all"
-        | "--exclude"
-        | "--future-incompat-report" => Some("cargo run does not take it"),
-        _ => None,
-    }
 }
 
 fn rejection(name: &str) -> Option<&'static str> {

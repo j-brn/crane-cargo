@@ -2,6 +2,8 @@
 
 mod linked;
 
+use std::{env, process};
+
 const GREETING: &str = include_str!("../../../../shared/greeting.txt");
 const WORDS: &[&str] = macros::words!();
 
@@ -14,6 +16,30 @@ fn main() {
         WORDS,
         linked::NAME
     );
+
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    println!("arguments: {arguments:?}");
+
+    for name in [
+        "CARGO",
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_NAME",
+        "CARGO_PKG_VERSION",
+        "CARGO_BIN_NAME",
+    ] {
+        match env::var_os(name) {
+            Some(value) => println!("{name}={}", value.to_string_lossy()),
+            None => println!("{name} unset"),
+        }
+    }
+
+    let exit_code = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("exit=")?.parse::<i32>().ok());
+
+    if let Some(code) = exit_code {
+        process::exit(code);
+    }
 }
 
 #[cfg(test)]

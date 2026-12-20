@@ -1,12 +1,24 @@
 //! Copying a run's output into the target directory.
 
-use std::ffi::OsString;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use tempfile::Builder;
 use walkdir::WalkDir;
+
+/// A file [`binaries`] copied: the directory of the build output it came
+/// from, `bin` or `lib`, and the copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Installed {
+    /// `bin` or `lib`.
+    pub(crate) directory: &'static str,
+    /// The copy in the profile directory.
+    pub(crate) path: PathBuf,
+}
 
 /// Copies the regular files of the real directories `bin` and `lib` in the
 /// build output `output` into the profile directory `profile_dir` of
@@ -21,7 +33,7 @@ pub(crate) fn binaries(
     output: &Path,
     profile_dir: &str,
     target_directory: &Path,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<Installed>> {
     let destination = target_directory.join(profile_dir);
 
     fs::create_dir_all(&destination)
@@ -45,12 +57,29 @@ pub(crate) fn binaries(
                 let to = destination.join(entry.file_name());
 
                 copy_file(&entry.path(), &to)?;
-                installed.push(to);
+                installed.push(Installed {
+                    directory,
+                    path: to,
+                });
             }
         }
     }
 
     Ok(installed)
+}
+
+/// The copy of the binary `name` among `installed`, the copies [`binaries`]
+/// returned; only a copy from `bin` counts.
+///
+/// # Errors
+///
+/// Fails when no copy has that name.
+pub(crate) fn binary<'a>(installed: &'a [Installed], name: &str) -> Result<&'a Path> {
+    installed
+        .iter()
+        .find(|copy| copy.directory == "bin" && copy.path.file_name() == Some(OsStr::new(name)))
+        .map(|copy| copy.path.as_path())
+        .with_context(|| format!("the build output holds no binary {name}"))
 }
 
 /// Replaces `to` in `target_directory` with a copy of the directory `from` in
@@ -164,17 +193,35 @@ fn inside(path: &Path, target_directory: &Path) -> Result<PathBuf> {
 }
 
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
-    // Store files are read-only, and so is the copy of an earlier call.
-    if to.symlink_metadata().is_ok() {
-        fs::remove_file(to).with_context(|| format!("cannot replace {}", to.display()))?;
-    }
-    fs::copy(from, to).with_context(|| format!("cannot copy {}", from.display()))?;
+    let directory = to
+        .parent()
+        .with_context(|| format!("cannot find the directory of {}", to.display()))?;
+    // A program started from `to` by another call must never see a half-written file.
+    let mut temporary = Builder::new()
+        .prefix(".crane-cargo-")
+        .tempfile_in(directory)
+        .with_context(|| format!("cannot write in {}", directory.display()))?;
+    let mut source = File::open(from).with_context(|| format!("cannot copy {}", from.display()))?;
 
-    let mut permissions = fs::metadata(to)?.permissions();
+    io::copy(&mut source, temporary.as_file_mut())
+        .with_context(|| format!("cannot copy {}", from.display()))?;
+
+    // Store files are read-only, the copy is not.
+    let mut permissions = source
+        .metadata()
+        .with_context(|| format!("cannot copy {}", from.display()))?
+        .permissions();
+
     permissions.set_mode(permissions.mode() | 0o200);
-    fs::set_permissions(to, permissions)?;
-
-    Ok(())
+    temporary
+        .as_file()
+        .set_permissions(permissions)
+        .with_context(|| format!("cannot copy {}", from.display()))?;
+    // Closed first, so that starting the program at `to` never finds it open for writing.
+    temporary
+        .into_temp_path()
+        .persist(to)
+        .with_context(|| format!("cannot replace {}", to.display()))
 }
 
 #[cfg(test)]
@@ -183,7 +230,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
-    use super::{binaries, directory, read};
+    use super::{Installed, binaries, binary, directory, read};
 
     struct Setup {
         output: tempfile::TempDir,
@@ -249,6 +296,38 @@ mod tests {
             fs::read_to_string(destination.join("tool")).expect("tool"),
             "two"
         );
+        assert_eq!(fs::read_dir(&destination).expect("destination").count(), 2);
+    }
+
+    #[test]
+    fn a_read_only_source_arrives_writable_for_its_owner() {
+        let setup = setup();
+        let tool = setup.output.path().join("bin/tool");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o555)).expect("read-only source");
+
+        binaries(setup.output.path(), "debug", setup.target.path()).expect("install");
+
+        let mode = fs::metadata(setup.target.path().join("debug/tool"))
+            .expect("meta")
+            .permissions()
+            .mode();
+
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn the_copy_of_a_binary_from_bin_is_found_by_its_name() {
+        let setup = setup();
+        fs::write(setup.output.path().join("lib/helper"), "helper").expect("helper");
+        let copies = binaries(setup.output.path(), "debug", setup.target.path()).expect("install");
+
+        assert!(
+            binary(&copies, "tool")
+                .expect("a copy")
+                .ends_with("debug/tool")
+        );
+        assert!(setup.target.path().join("debug/helper").is_file());
+        assert!(binary(&copies, "helper").is_err());
     }
 
     #[test]
@@ -266,7 +345,10 @@ mod tests {
 
         assert_eq!(
             copies,
-            [destination.canonicalize().expect("dest").join("tool")]
+            [Installed {
+                directory: "bin",
+                path: destination.canonicalize().expect("dest").join("tool"),
+            }]
         );
         assert!(!destination.join("link").exists());
         assert!(!destination.join("secret").exists());

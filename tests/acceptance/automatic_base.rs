@@ -1,22 +1,14 @@
 //! Calls without `--base`, which pick the workspace base themselves.
 
 use std::fs;
-use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::support::{Outcome, Repo, call_in, git, short, tool, unique_stamp};
+use crate::support::{
+    Outcome, Repo, TEST_BUILD, base_link, call_in, git, record_file, short, tool, unique_stamp,
+};
 
-const TEST_BUILD: &str = "test-build-dev-base";
 const CLIPPY: &str = "clippy-dev-base";
-
-fn base_link(repo: &Repo, name: &str) -> PathBuf {
-    repo.root().join(".git/crane-cargo").join(name)
-}
-
-fn record_file(repo: &Repo, name: &str) -> PathBuf {
-    base_link(repo, &format!("{name}.json"))
-}
 
 fn record(repo: &Repo, name: &str) -> Value {
     let file = record_file(repo, name);

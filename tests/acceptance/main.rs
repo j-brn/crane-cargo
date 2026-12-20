@@ -9,6 +9,7 @@
 
 mod as_cargo;
 mod automatic_base;
+mod run;
 mod support;
 
 use std::fs;

@@ -4,6 +4,7 @@
 crane-cargo test   [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
 crane-cargo clippy [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
 crane-cargo build  [--base <rev>|none] [--add-untracked] [cargo build args]
+crane-cargo run    [--base <rev>|none] [--add-untracked] [cargo run args] [-- program args]
 crane-cargo doc       [--add-untracked] [cargo doc args]
 crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
 crane-cargo tarpaulin [--add-untracked] [cargo tarpaulin args]
@@ -47,6 +48,7 @@ Doctests run only when the call tests the whole workspace and nothing narrows it
 | --- | --- |
 | `test`, `clippy` | A pass cached in the store. A repeated call prints `cached pass`. A call that needs a run another call is building waits for it. |
 | `build` | Executables and `cdylib` and `staticlib` files copied into `<target directory>/<profile directory>/`. |
+| `run` (alias `r`) | The binaries copied as `build` does, then the chosen binary started in place of `crane-cargo` with the program arguments and with `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION` and `CARGO_BIN_NAME` set. Only the program writes to standard output. |
 | `doc` | `<target directory>/doc`, replaced. It always passes `--no-deps`. |
 | `llvm-cov` | `<target directory>/llvm-cov`, replaced; see below. |
 | `tarpaulin` | `<target directory>/tarpaulin`, replaced, with `cobertura.xml` and `tarpaulin-report.html`. |

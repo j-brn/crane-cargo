@@ -145,11 +145,15 @@ impl WorkingTree {
         process::output(&mut self.command(args))
     }
 
-    /// The untracked files that git does not ignore.
-    pub(crate) fn untracked(&self) -> Result<Vec<PathBuf>> {
+    /// The untracked files that git does not ignore, relative to the top
+    /// directory, except those under the absolute path `directory`.
+    pub(crate) fn untracked_outside(&self, directory: &Path) -> Result<Vec<PathBuf>> {
         let output = self.git(["ls-files", "--others", "--exclude-standard", "-z"])?;
 
-        Ok(split_nul(&output))
+        Ok(split_nul(&output)
+            .into_iter()
+            .filter(|path| !self.root.join(path).starts_with(directory))
+            .collect())
     }
 
     /// Marks `paths` as intent-to-add.
@@ -434,6 +438,21 @@ mod tests {
         git(&tree, &["add", "-N", "new.rs"]);
 
         assert!(!tree.is_clean().expect("read the status"));
+    }
+
+    #[test]
+    fn untracked_files_under_the_given_directory_are_left_out() {
+        let (dir, tree) = initialised();
+        let target = dir.path().join("target");
+
+        fs::create_dir_all(target.join("debug")).expect("create directory");
+        fs::write(target.join("debug/app"), "").expect("write a file");
+        fs::write(dir.path().join("new.rs"), "").expect("write a file");
+
+        assert_eq!(
+            tree.untracked_outside(&target).expect("list the files"),
+            [PathBuf::from("new.rs")]
+        );
     }
 
     #[test]

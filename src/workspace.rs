@@ -71,10 +71,6 @@ impl Binary {
     /// Some of the variables cargo sets for a program it runs: `CARGO`, which is
     /// `cargo`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION` and
     /// `CARGO_BIN_NAME`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
     pub(crate) fn environment(&self, cargo: &Path) -> [(&'static str, OsString); 5] {
         [
             ("CARGO", cargo.into()),
@@ -187,10 +183,6 @@ impl Workspace {
     ///
     /// Fails, worded as cargo does, when `package` is not a member or the
     /// choice leaves no binary or several.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
     pub(crate) fn binary_to_run(&self, package: Option<&str>, bins: &[String]) -> Result<&Binary> {
         let candidates: Vec<&str> = match package {
             Some(name) if !self.members.iter().any(|member| member.name == name) => bail!(

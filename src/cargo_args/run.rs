@@ -1,123 +1,69 @@
-//! How `run` reads its arguments: cargo's and the program's, and the binary
-//! the call builds.
+//! How `run` reads its arguments: where the program's arguments start and
+//! what `run` reads unlike `build`.
+
+use std::iter;
 
 use anyhow::{Result, bail};
 
-use super::flag::{self, Class, Rejected};
-use super::parsed::Parsed;
-use crate::request::Subcommand;
-use crate::workspace::Binary;
+use super::flag::Rejected;
 
-/// Splits the arguments of `run` into cargo's and the program's: the program's
-/// start at the first positional argument, or after a literal `--`, which the
-/// program receives only when it follows a positional argument, as with cargo.
-///
-/// Rejects what `run` reads differently from `build`: a cluster of short flags
-/// other than `-vv`, a second package, and `-p` or `--bin` without a value,
-/// with which cargo lists the choices.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "unused until the command has a run subcommand")
-)]
-fn split_run(args: &[String]) -> Result<(&[String], &[String])> {
-    let mut position = 0;
-    let mut has_package = false;
-
-    while let Some(token) = args.get(position) {
-        if token == "--" {
-            return Ok((&args[..position], &args[position + 1..]));
-        }
-
-        if token == "-" || !token.starts_with('-') {
-            return Ok(args.split_at(position));
-        }
-
-        let (name, attached) = flag::split(Subcommand::Build, token);
-        let is_cluster = !token.starts_with("--")
-            && token.len() > 2
-            && attached.is_none()
-            && !token[1..].bytes().all(|byte| byte == b'v');
-        let is_package = matches!(name, "-p" | "--package");
-        let lacks_value = (is_package || name == "--bin")
-            && attached.is_none()
-            && args
-                .get(position + 1)
-                .is_none_or(|next| next.starts_with('-'));
-        let reason = match (is_cluster, lacks_value, is_package && has_package) {
-            (true, _, _) => Some("cargo run reads it as several short flags"),
-            (_, true, _) => Some("without a value cargo run lists the choices"),
-            (_, _, true) => Some("cargo run takes one package"),
-            (false, false, false) => flag::run_rejection(name),
-        };
-
-        if let Some(reason) = reason {
-            bail!(Rejected::new(name, reason));
-        }
-
-        has_package |= is_package;
-
-        let takes_value = Class::from_flag(Subcommand::Build, name)?.takes_value();
-
-        position += if takes_value && attached.is_none() {
-            2
-        } else {
-            1
-        };
+/// The program's arguments when `token`, followed by `rest`, starts them: the
+/// first positional argument with everything after it, or what follows a
+/// literal `--`, which the program receives only when it follows a positional
+/// argument, as with cargo.
+pub(super) fn program_args(token: &str, rest: &[String]) -> Option<Vec<String>> {
+    if token == "--" {
+        return Some(rest.to_vec());
     }
 
-    Ok((args, &[]))
+    (token == "-" || !token.starts_with('-')).then(|| {
+        iter::once(token)
+            .chain(rest.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
-impl Parsed {
-    /// Sorts the arguments of `run`, which builds as `build` does, and keeps
-    /// the program's arguments out of the cargo arguments.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`Parsed::parse`] does for `build`, and with [`Rejected`] on a
-    /// flag `run` does not take.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
-    pub(crate) fn parse_run(args: &[String]) -> Result<Self> {
-        let (cargo_args, program_args) = split_run(args)?;
-        let mut parsed = Self::parse(Subcommand::Build, cargo_args)?;
+/// Rejects what `run` reads differently from `build`: a cluster of short
+/// flags other than `-vv`, a second package, and `-p` or `--bin` without a
+/// value, with which cargo lists the choices. `name` and `attached` are
+/// `token` split into the flag and its attached value, `next` is the token
+/// after it and `packages` are the packages the call named before it.
+pub(super) fn reject_unlike_build(
+    token: &str,
+    name: &str,
+    attached: Option<&str>,
+    next: Option<&String>,
+    packages: &[String],
+) -> Result<()> {
+    let is_cluster = !token.starts_with("--")
+        && token.len() > 2
+        && attached.is_none()
+        && !token[1..].bytes().all(|byte| byte == b'v');
+    let is_package = matches!(name, "-p" | "--package");
+    let lacks_value = (is_package || name == "--bin")
+        && attached.is_none()
+        && next.is_none_or(|next| next.starts_with('-'));
+    let is_second_package = is_package && !packages.is_empty();
+    let reason = match (is_cluster, lacks_value, is_second_package) {
+        (true, _, _) => "cargo run reads it as several short flags",
+        (_, true, _) => "without a value cargo run lists the choices",
+        (_, _, true) => "cargo run takes one package",
+        (false, false, false) => return Ok(()),
+    };
 
-        parsed.program_args = program_args.to_vec();
-
-        Ok(parsed)
-    }
-
-    /// Completes the arguments of `run` so that cargo builds `binary`: with
-    /// `--bin` when the call names no binary, and with `-p` and its package
-    /// when the call names no package.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
-    pub(crate) fn select_binary(&mut self, binary: &Binary) {
-        if self.bins().is_empty() {
-            self.cargo_args
-                .extend(["--bin".to_owned(), binary.name.clone()]);
-        }
-
-        self.default_package(&binary.package);
-    }
+    bail!(Rejected::new(name, reason))
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
 
-    use super::Parsed;
-    use crate::cargo_args::Rejected;
-    use crate::workspace::Binary;
+    use crate::cargo_args::{Parsed, Rejected};
+    use crate::request::Subcommand;
 
     fn run_call(list: &[&str]) -> Result<Parsed> {
-        let args: Vec<String> = list.iter().map(|arg| (*arg).to_owned()).collect();
-
-        Parsed::parse_run(&args)
+        Parsed::of(Subcommand::Run, list)
     }
 
     #[test]
@@ -217,6 +163,9 @@ mod tests {
                 &["-", "x"],
             ),
             (&["--", "--", "a"], &[], &["--", "a"]),
+            (&["foo", "--"], &[], &["foo", "--"]),
+            (&["--", "foo", "--"], &[], &["foo", "--"]),
+            (&["--"], &[], &[]),
             (&["--release", "--bin", "app"], &["--bin", "app"], &[]),
             (&["-vv", "x"], &["-vv"], &["x"]),
             (&["-j2", "x"], &["-j2"], &["x"]),
@@ -244,25 +193,5 @@ mod tests {
         assert_eq!(parsed.packages(), ["a"]);
         assert_eq!(parsed.bins(), ["x", "y"]);
         assert_eq!(parsed.program_args, ["z"]);
-    }
-
-    #[test]
-    fn run_names_the_chosen_binary_and_its_package_unless_the_call_does() {
-        let binary = Binary::fixture("app", "pkg", false);
-
-        for (list, completed) in [
-            (&[][..], &["--bin", "app", "-p", "pkg"][..]),
-            (&["-p", "pkg", "--", "a"], &["-p", "pkg", "--bin", "app"]),
-            (&["--bin", "app", "x"], &["--bin", "app", "-p", "pkg"]),
-            (&["--bin=app", "-p", "pkg"], &["--bin=app", "-p", "pkg"]),
-        ] {
-            let mut parsed = run_call(list).expect("accepted");
-            let program_args = parsed.program_args.clone();
-
-            parsed.select_binary(&binary);
-
-            assert_eq!(parsed.cargo_args, completed, "{list:?}");
-            assert_eq!(parsed.program_args, program_args, "{list:?}");
-        }
     }
 }

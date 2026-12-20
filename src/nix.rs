@@ -41,6 +41,7 @@ impl Derivation {
         Command::new("nix")
             .arg("path-info")
             .arg(self.installable())
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -308,16 +309,14 @@ mod tests {
     use crate::working_tree::Commit;
 
     fn request(cargo_args: Vec<String>) -> Request {
-        Request {
-            subcommand: Subcommand::Test,
-            profile: "dev".into(),
-            cargo_args,
-            doctest_args: None,
-            base: Some(Base {
-                flake: "git+file:///r?rev=1".into(),
-                revision: Commit::repeating('1'),
-            }),
-        }
+        let mut request = Request::new(Subcommand::Test, "dev".into(), cargo_args, None);
+
+        request.base = Some(Base {
+            flake: "git+file:///r?rev=1".into(),
+            revision: Commit::repeating('1'),
+        });
+
+        request
     }
 
     fn plan() -> Plan {

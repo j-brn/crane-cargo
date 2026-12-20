@@ -3,9 +3,11 @@ use std::slice::Iter;
 use anyhow::{Context, Result, bail};
 
 use super::flag::{self, Class, Rejected};
+use super::run;
 use super::selection::{self, Selection};
 use crate::cli::own_flag;
 use crate::request::{self, Subcommand};
+use crate::workspace::Binary;
 
 /// A call's arguments, sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,14 +85,17 @@ fn has_positional(subcommand: Subcommand, args: &[String]) -> bool {
 
 impl Parsed {
     /// Sorts the cargo arguments, which follow the own flags. Everything from a
-    /// literal `--` on belongs to the cargo tool.
+    /// literal `--` on belongs to the cargo tool. For `run`, the program's
+    /// arguments start instead at the first positional argument or after a
+    /// literal `--`.
     ///
     /// # Errors
     ///
     /// Fails on an own flag after the first cargo argument or one the
     /// subcommand does not take, a flag without its value or with one it does
-    /// not take, and an invalid profile. A rejected flag and a cargo-llvm-cov
-    /// subcommand that runs no tests fail with [`Rejected`].
+    /// not take, and an invalid profile. A rejected flag, a cargo-llvm-cov
+    /// subcommand that runs no tests and, for `run`, a flag `run` reads unlike
+    /// `build` fail with [`Rejected`].
     pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Self> {
         let mut parsed = Self {
             profile: String::new(),
@@ -109,6 +114,13 @@ impl Parsed {
         let mut tokens = args.iter();
 
         while let Some(token) = tokens.next() {
+            if subcommand == Subcommand::Run
+                && let Some(program_args) = run::program_args(token, tokens.as_slice())
+            {
+                parsed.program_args = program_args;
+                break;
+            }
+
             if token == "--" {
                 let rest = tokens.as_slice();
                 parsed.narrowed |= has_positional(subcommand, rest);
@@ -118,6 +130,16 @@ impl Parsed {
             }
 
             let (name, attached) = flag::split(subcommand, token);
+
+            if subcommand == Subcommand::Run {
+                run::reject_unlike_build(
+                    token,
+                    name,
+                    attached,
+                    tokens.as_slice().first(),
+                    parsed.packages(),
+                )?;
+            }
 
             match own_flag(subcommand, name) {
                 Some(true) => bail!("{name} must come before the first cargo argument"),
@@ -154,10 +176,6 @@ impl Parsed {
     }
 
     /// The binaries the call names with `--bin`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
     pub(crate) fn bins(&self) -> &[String] {
         &self.bins
     }
@@ -175,11 +193,19 @@ impl Parsed {
             .add_package(&mut self.cargo_args, flag, package.to_owned());
     }
 
+    /// Completes the arguments of `run` so that cargo builds `binary`: with
+    /// `--bin` when the call names no binary, and with `-p` and its package
+    /// when the call names no package.
+    pub(crate) fn select_binary(&mut self, binary: &Binary) {
+        if self.bins.is_empty() {
+            self.cargo_args
+                .extend(["--bin".to_owned(), binary.name.clone()]);
+        }
+
+        self.default_package(&binary.package);
+    }
+
     /// The packages the call names with `-p`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unused until the command has a run subcommand")
-    )]
     pub(crate) fn packages(&self) -> &[String] {
         &self.selection.packages
     }
@@ -252,6 +278,7 @@ impl Parsed {
 mod tests {
     use super::{Parsed, Rejected};
     use crate::request::Subcommand;
+    use crate::workspace::Binary;
 
     fn message(subcommand: Subcommand, list: &[&str]) -> String {
         Parsed::of(subcommand, list)
@@ -328,6 +355,11 @@ mod tests {
                 Subcommand::Build,
                 &["-p", "x", "--changed"],
                 "build does not take --changed",
+            ),
+            (
+                Subcommand::Run,
+                &["-p", "x", "--changed"],
+                "run does not take --changed",
             ),
         ] {
             assert_eq!(message(subcommand, list), text, "{list:?}");
@@ -437,6 +469,7 @@ mod tests {
             Subcommand::Doc,
             Subcommand::LlvmCov,
             Subcommand::Tarpaulin,
+            Subcommand::Run,
         ] {
             let result =
                 Parsed::of(subcommand, &["--locked", "-p", "x", "--locked"]).expect("accepted");
@@ -696,6 +729,26 @@ mod tests {
             assert_eq!(release.cargo_args, ["-p", "a"]);
             assert_eq!(named.profile, "ci");
             assert!(named.cargo_args.is_empty());
+        }
+    }
+
+    #[test]
+    fn run_names_the_chosen_binary_and_its_package_unless_the_call_does() {
+        let binary = Binary::fixture("app", "pkg", false);
+
+        for (list, completed) in [
+            (&[][..], &["--bin", "app", "-p", "pkg"][..]),
+            (&["-p", "pkg", "--", "a"], &["-p", "pkg", "--bin", "app"]),
+            (&["--bin", "app", "x"], &["--bin", "app", "-p", "pkg"]),
+            (&["--bin=app", "-p", "pkg"], &["--bin=app", "-p", "pkg"]),
+        ] {
+            let mut parsed = Parsed::of(Subcommand::Run, list).expect("accepted");
+            let program_args = parsed.program_args.clone();
+
+            parsed.select_binary(&binary);
+
+            assert_eq!(parsed.cargo_args, completed, "{list:?}");
+            assert_eq!(parsed.program_args, program_args, "{list:?}");
         }
     }
 }

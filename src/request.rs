@@ -13,6 +13,7 @@ pub(crate) enum Subcommand {
     Doc,
     LlvmCov,
     Tarpaulin,
+    Run,
 }
 
 impl Subcommand {
@@ -25,6 +26,20 @@ impl Subcommand {
             Self::Doc => "doc",
             Self::LlvmCov => "llvm-cov",
             Self::Tarpaulin => "tarpaulin",
+            Self::Run => "run",
+        }
+    }
+
+    /// The subcommand Nix plans the call as: `run` builds as `build` does.
+    pub(crate) fn planned(self) -> Self {
+        match self {
+            Self::Run => Self::Build,
+            Self::Test
+            | Self::Build
+            | Self::Clippy
+            | Self::Doc
+            | Self::LlvmCov
+            | Self::Tarpaulin => self,
         }
     }
 }
@@ -46,13 +61,31 @@ pub(crate) struct Base {
 /// What one call asks `plan` for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Request {
-    pub(crate) subcommand: Subcommand,
+    subcommand: Subcommand,
     pub(crate) profile: String,
     #[serde(rename = "cargoArgs")]
     pub(crate) cargo_args: Vec<String>,
     #[serde(rename = "doctestArgs")]
     pub(crate) doctest_args: Option<Vec<String>>,
     pub(crate) base: Option<Base>,
+}
+
+impl Request {
+    /// A request without a base for `subcommand` as Nix plans it.
+    pub(crate) fn new(
+        subcommand: Subcommand,
+        profile: String,
+        cargo_args: Vec<String>,
+        doctest_args: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            subcommand: subcommand.planned(),
+            profile,
+            cargo_args,
+            doctest_args,
+            base: None,
+        }
+    }
 }
 
 /// Whether `text` is a non-empty run of letters, digits, `-` and `_`.
@@ -78,25 +111,20 @@ mod tests {
     }
 
     #[test]
-    fn subcommands_serialise_as_their_names() {
-        for (subcommand, name) in [
-            (Subcommand::Test, "test"),
-            (Subcommand::Build, "build"),
-            (Subcommand::Clippy, "clippy"),
-            (Subcommand::Doc, "doc"),
-            (Subcommand::LlvmCov, "llvm-cov"),
-            (Subcommand::Tarpaulin, "tarpaulin"),
+    fn requests_carry_the_planned_subcommand_by_its_name() {
+        for (subcommand, name, planned) in [
+            (Subcommand::Test, "test", "test"),
+            (Subcommand::Build, "build", "build"),
+            (Subcommand::Clippy, "clippy", "clippy"),
+            (Subcommand::Doc, "doc", "doc"),
+            (Subcommand::LlvmCov, "llvm-cov", "llvm-cov"),
+            (Subcommand::Tarpaulin, "tarpaulin", "tarpaulin"),
+            (Subcommand::Run, "run", "build"),
         ] {
-            let request = Request {
-                subcommand,
-                profile: "dev".into(),
-                cargo_args: Vec::new(),
-                doctest_args: None,
-                base: None,
-            };
+            let request = Request::new(subcommand, "dev".into(), Vec::new(), None);
             let json = serde_json::to_value(&request).expect("a request serialises");
 
-            assert_eq!(json["subcommand"], name);
+            assert_eq!(json["subcommand"], planned);
             assert_eq!(subcommand.name(), name);
         }
     }

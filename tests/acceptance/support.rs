@@ -14,6 +14,8 @@ use tempfile::TempDir;
 
 const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
+/// The recorded base of `test` and `build` on the dev profile.
+pub(crate) const TEST_BUILD: &str = "test-build-dev-base";
 const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
 const NO_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -41,11 +43,19 @@ impl Outcome {
         }
     }
 
+    pub(crate) fn stdout(&self) -> &str {
+        &self.stdout
+    }
+
+    pub(crate) fn code(&self) -> Option<i32> {
+        self.status.code()
+    }
+
     pub(crate) fn all(&self) -> String {
         format!("{}\n{}", self.stdout, self.stderr)
     }
 
-    /// The first line of standard error, and the outcome without it.
+    /// The first  of standard error, and the outcome without it.
     pub(crate) fn split_first_stderr_line(&self) -> (&str, Self) {
         let (first, rest) = self.stderr.split_once('\n').unwrap_or((&self.stderr, ""));
 
@@ -136,6 +146,16 @@ fn copy_tracked_files(from: &Path, to: &Path) {
         fs::create_dir_all(target.parent().expect("file has a parent")).expect("create directory");
         fs::copy(source, target).expect("copy file");
     }
+}
+
+/// The link of the recorded base `name` in the repository.
+pub(crate) fn base_link(repo: &Repo, name: &str) -> PathBuf {
+    repo.root().join(".git/crane-cargo").join(name)
+}
+
+/// The record file next to the link of the recorded base `name`.
+pub(crate) fn record_file(repo: &Repo, name: &str) -> PathBuf {
+    base_link(repo, &format!("{name}.json"))
 }
 
 pub(crate) fn short(revision: &str) -> &str {

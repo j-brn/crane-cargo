@@ -332,7 +332,7 @@ impl Chosen {
         };
 
         if let Some(artifacts) = &chosen.plan.artifacts {
-            let name = format!("{}-{profile}-artifacts", subcommand.name());
+            let name = format!("{}-{profile}-artifacts", subcommand.planned().name());
 
             build(artifacts, &directory.join(name))?;
         }

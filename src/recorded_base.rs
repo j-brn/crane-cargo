@@ -22,11 +22,11 @@ pub(crate) enum BaseKind {
 }
 
 impl BaseKind {
-    /// The base kind `subcommand` inherits, or `None` when it takes no
-    /// workspace base.
+    /// The base kind `subcommand` inherits as Nix plans it, or `None` when it
+    /// takes no workspace base.
     pub(crate) fn of(subcommand: Subcommand) -> Option<Self> {
-        match subcommand {
-            Subcommand::Test | Subcommand::Build => Some(Self::TestBuild),
+        match subcommand.planned() {
+            Subcommand::Test | Subcommand::Build | Subcommand::Run => Some(Self::TestBuild),
             Subcommand::Clippy => Some(Self::Clippy),
             Subcommand::Doc | Subcommand::LlvmCov | Subcommand::Tarpaulin => None,
         }
@@ -174,6 +174,7 @@ mod tests {
 
     use super::{BaseFiles, BaseKind, BaseRecord};
     use crate::nix::Derivation;
+    use crate::request::Subcommand;
     use crate::working_tree::Commit;
 
     fn derivation() -> Derivation {
@@ -262,5 +263,11 @@ mod tests {
 
         files.keep(&one, &derivation());
         assert_eq!(files.read().failed(), None);
+    }
+
+    #[test]
+    fn run_records_the_base_of_build() {
+        assert_eq!(BaseKind::of(Subcommand::Run), Some(BaseKind::TestBuild));
+        assert_eq!(BaseKind::of(Subcommand::Build), Some(BaseKind::TestBuild));
     }
 }
