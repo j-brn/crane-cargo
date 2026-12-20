@@ -379,6 +379,13 @@ impl Repo {
             &["commit", "--quiet", "--all", "--message", message],
         );
     }
+
+    /// The Nix system the fixture flake's outputs are evaluated for.
+    pub(crate) fn system(&self) -> String {
+        tool(self.root(), "nix", &["config", "show", "system"])
+            .trim()
+            .to_owned()
+    }
 }
 
 pub(crate) fn unique_stamp() -> u128 {

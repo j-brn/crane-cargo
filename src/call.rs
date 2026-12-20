@@ -143,6 +143,7 @@ impl Call {
             Subcommand::Test
             | Subcommand::Build
             | Subcommand::Clippy
+            | Subcommand::Check
             | Subcommand::Doc
             | Subcommand::LlvmCov
             | Subcommand::Tarpaulin => {
@@ -240,6 +241,7 @@ impl Call {
             (
                 Subcommand::Build
                 | Subcommand::Clippy
+                | Subcommand::Check
                 | Subcommand::Doc
                 | Subcommand::LlvmCov
                 | Subcommand::Tarpaulin

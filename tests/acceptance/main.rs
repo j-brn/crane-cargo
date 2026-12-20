@@ -9,6 +9,7 @@
 
 mod as_cargo;
 mod automatic_base;
+mod check;
 mod run;
 mod support;
 

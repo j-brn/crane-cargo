@@ -28,7 +28,9 @@ impl BaseKind {
         match subcommand.planned() {
             Subcommand::Test | Subcommand::Build | Subcommand::Run => Some(Self::TestBuild),
             Subcommand::Clippy => Some(Self::Clippy),
-            Subcommand::Doc | Subcommand::LlvmCov | Subcommand::Tarpaulin => None,
+            Subcommand::Check | Subcommand::Doc | Subcommand::LlvmCov | Subcommand::Tarpaulin => {
+                None
+            }
         }
     }
 
@@ -269,5 +271,10 @@ mod tests {
     fn run_records_the_base_of_build() {
         assert_eq!(BaseKind::of(Subcommand::Run), Some(BaseKind::TestBuild));
         assert_eq!(BaseKind::of(Subcommand::Build), Some(BaseKind::TestBuild));
+    }
+
+    #[test]
+    fn check_records_no_base() {
+        assert_eq!(BaseKind::of(Subcommand::Check), None);
     }
 }

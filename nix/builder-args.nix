@@ -11,6 +11,7 @@ let
     "deps"
     "package"
     "clippy"
+    "check"
     "fmt"
     "testBuild"
     "nextest"
@@ -42,6 +43,7 @@ let
       "-D"
       "warnings"
     ];
+    check = [ "--workspace" ];
     fmt = [ ];
     testBuild = [ "--workspace" ];
     nextest = [ "--workspace" ];
@@ -103,7 +105,7 @@ let
   craneProfile = profile: if profile == "dev" then "" else profile;
 
   # The dependency base holds registry crates only, which do not use incremental state,
-  # and the coverage runs and doc inherit no workspace base.
+  # and the coverage runs, check and doc inherit no workspace base.
   incrementalBuilders = [
     "package"
     "clippy"
@@ -204,6 +206,10 @@ let
     clippy = cargoArgs: {
       cargoExtraArgs = locked;
       cargoClippyExtraArgs = cargoArgsOr "clippy" cargoArgs;
+    };
+    check = cargoArgs: {
+      cargoExtraArgs = locked;
+      cargoCheckExtraArgs = cargoArgsOr "check" cargoArgs;
     };
     testBuild = _: {
       cargoExtraArgs = locked;

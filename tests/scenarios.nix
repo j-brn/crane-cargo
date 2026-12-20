@@ -156,6 +156,7 @@ let
         planned.treeBase == null && !planned.workspaceBase
       )
       [
+        "check"
         "doc"
         "llvm-cov"
         "tarpaulin"
@@ -188,6 +189,14 @@ let
   docDefaults = runOf (workspaceWith { defaultArgs.doc = leaf; }) {
     subcommand = "doc";
   };
+  checkLeaf = runOf extraArgs {
+    subcommand = "check";
+    cargoArgs = leaf;
+  };
+  checkDefaults = runOf (workspaceWith { defaultArgs.check = leaf; }) {
+    subcommand = "check";
+  };
+  checkBare = runOf defaultWorkspace { subcommand = "check"; };
   llvmCovLeaf = runOf defaultWorkspace {
     subcommand = "llvm-cov";
     cargoArgs = leaf;
@@ -260,6 +269,27 @@ let
       has "doc --locked --no-deps -p leaf" (commandOf docNoDeps.run)
       && !(has "--no-deps --no-deps" (commandOf docNoDeps.run))
     ) "a --no-deps in the doc arguments is passed twice";
+    assert lib.assertMsg (
+      has "cargoWithProfile check --locked --features x -p leaf" (commandOf checkLeaf.run)
+      && checkLeaf.artifacts.drvPath == extraArgs.checks.deps.drvPath
+      && checkLeaf.run.cargoArtifacts.drvPath == extraArgs.checks.deps.drvPath
+      && !checkLeaf.run.doInstallCargoArtifacts
+      && incrementalOf checkLeaf.run == null
+    ) "a `check` run does not get its arguments or the dependency base, or keeps its artifacts";
+    assert lib.assertMsg (
+      has "check --locked --workspace" (commandOf checkBare.run)
+      && has "check --locked -p leaf" (commandOf checkDefaults.run)
+    ) "a `check` run without arguments does not get the default arguments";
+    assert lib.assertMsg (
+      let
+        checkRelease = runOf releaseChecks {
+          subcommand = "check";
+          profile = "release";
+        };
+      in
+      checkRelease.artifacts.drvPath == releaseChecks.checks.deps.drvPath
+      && checkRelease.run.CARGO_PROFILE == "release"
+    ) "a release `check` run does not get the release dependency base and profile";
     assert lib.assertMsg (
       has ''llvm-cov "test" --locked --no-report --remap-path-prefix -p leaf'' (commandOf llvmCovLeaf.run)
       && !(hasInput pkgs.cargo-nextest llvmCovLeaf.run)
@@ -659,6 +689,7 @@ lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
   fixture-taploFmt = optional.taploFmt;
   optional-outputs = pkgs.runCommand "optional-outputs" { } ''
     test -f ${optional.doc}/share/doc/leaf/index.html
+    test -z "$(ls -A ${checkBare.run})"
     for coverage in ${optional.llvmCov} ${llvmCovNextest.run}; do
       test -f "$coverage/lcov.info" && test -f "$coverage/html/index.html"
       grep -q TOTAL "$coverage/summary.txt"

@@ -22,12 +22,6 @@ fn using(revision: &str) -> String {
     format!("using the workspace base at {}", short(revision))
 }
 
-fn system(repo: &Repo) -> String {
-    tool(repo.root(), "nix", &["config", "show", "system"])
-        .trim()
-        .to_owned()
-}
-
 fn built_a_test_build(outcome: &Outcome) -> bool {
     outcome
         .all()
@@ -47,7 +41,7 @@ fn base_notes(outcome: &Outcome) -> usize {
 #[ignore = "needs a Nix daemon"]
 fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
     let repo = Repo::new();
-    let checks = format!(".#checks.{}", system(&repo));
+    let checks = format!(".#checks.{}", repo.system());
     tool(
         repo.root(),
         "nix",
@@ -242,7 +236,7 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
         &[
             "eval",
             "--raw",
-            &format!(".#lib.crane-cargo.{}.bases", system(&repo)),
+            &format!(".#lib.crane-cargo.{}.bases", repo.system()),
             "--apply",
             "bases: (bases { subcommand = \"clippy\"; profile = \"dev\"; }).drvPath",
         ],

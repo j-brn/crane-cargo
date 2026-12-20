@@ -31,7 +31,7 @@ impl AfterRun {
     /// What the call does once the runs of `subcommand` are built.
     pub(crate) fn of(subcommand: Subcommand) -> Self {
         match subcommand {
-            Subcommand::Test | Subcommand::Clippy => Self::CachedPass,
+            Subcommand::Test | Subcommand::Clippy | Subcommand::Check => Self::CachedPass,
             Subcommand::Build => Self::Binaries,
             Subcommand::Run => Self::Program,
             Subcommand::Doc => Self::Directory {
@@ -82,6 +82,7 @@ mod tests {
             }
         );
         assert_eq!(AfterRun::of(Subcommand::Clippy), AfterRun::CachedPass);
+        assert_eq!(AfterRun::of(Subcommand::Check), AfterRun::CachedPass);
         assert_eq!(
             AfterRun::of(Subcommand::LlvmCov),
             AfterRun::Directory {

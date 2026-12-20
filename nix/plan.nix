@@ -115,6 +115,22 @@ let
       // builderArgs.craneArgs "doc" { inherit profile cargoArgs; }
     );
 
+  check =
+    { profile, cargoArgs }:
+    let
+      args = builderArgs.craneArgs "check" { inherit profile cargoArgs; };
+    in
+    craneLib.mkCargoDerivation (
+      srcArgs
+      // {
+        cargoArtifacts = deps profile;
+        pnameSuffix = "-check";
+        buildPhaseCargoCommand = "cargoWithProfile check ${args.cargoExtraArgs} ${args.cargoCheckExtraArgs}";
+      }
+      // withoutArtifacts
+      // args
+    );
+
   # cargo-llvm-cov compiles in its own target directory and tarpaulin with its own
   # flags, so neither would reuse anything from a base.
   coverageArgs =
@@ -193,13 +209,13 @@ in
     derivation or `{ flake = ref; }`; a run on a workspace base built from another
     source carries the guard. `workspaceBase` tells whether the runs inherit a
     workspace base; `treeBase` is the working tree's own base derivation, as
-    `bases` gives it, or null for a subcommand without one. doc, llvm-cov and
-    tarpaulin ignore `base` and `doctestArgs`. doc inherits the dependency base
-    and writes `share/doc`; llvm-cov writes `lcov.info`, `html/` and
-    `summary.txt`, which name source files relative to the workspace root, and
-    fails without them when a `--fail-under-*` or `--fail-uncovered-*`
-    threshold is missed. tarpaulin writes its cobertura XML and HTML reports
-    into the output root.
+    `bases` gives it, or null for a subcommand without one. `check`, doc,
+    llvm-cov and tarpaulin ignore `base` and `doctestArgs`. `check` and doc
+    inherit the dependency base; `check` writes an empty output and doc writes
+    `share/doc`; llvm-cov writes `lcov.info`, `html/` and `summary.txt`, which
+    name source files relative to the workspace root, and fails without them when
+    a `--fail-under-*` or `--fail-uncovered-*` threshold is missed. tarpaulin
+    writes its cobertura XML and HTML reports into the output root.
   */
   plan =
     {
@@ -231,6 +247,11 @@ in
           }
         else
           chosen;
+      onDeps = run: {
+        artifacts = deps profile;
+        runs = [ (run { inherit profile cargoArgs; }) ];
+        notes = [ ];
+      };
       bySubcommand = {
         test = {
           inherit (nextestBase) artifacts;
@@ -250,11 +271,8 @@ in
           runs = [ (clippy request) ];
           notes = baseNotes;
         };
-        doc = {
-          artifacts = deps profile;
-          runs = [ (doc { inherit profile cargoArgs; }) ];
-          notes = [ ];
-        };
+        check = onDeps check;
+        doc = onDeps doc;
         llvm-cov = {
           artifacts = null;
           runs = [ (llvmCov { inherit profile cargoArgs; }) ];

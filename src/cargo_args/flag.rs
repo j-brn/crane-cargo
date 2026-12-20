@@ -368,6 +368,7 @@ mod tests {
         let rows = [
             (Subcommand::Build, &everywhere[..]),
             (Subcommand::Clippy, &everywhere),
+            (Subcommand::Check, &everywhere),
             (Subcommand::Doc, &everywhere),
             (Subcommand::Test, &everywhere),
             (

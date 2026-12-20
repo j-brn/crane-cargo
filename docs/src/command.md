@@ -5,6 +5,7 @@ crane-cargo test   [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [
 crane-cargo clippy [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
 crane-cargo build  [--base <rev>|none] [--add-untracked] [cargo build args]
 crane-cargo run    [--base <rev>|none] [--add-untracked] [cargo run args] [-- program args]
+crane-cargo check     [--rerun] [--add-untracked] [cargo check args]
 crane-cargo doc       [--add-untracked] [cargo doc args]
 crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
 crane-cargo tarpaulin [--add-untracked] [cargo tarpaulin args]
@@ -38,7 +39,7 @@ When the call holds more than one of these, a test runs only when each of them m
 
 The selection goes to cargo unchanged when the call holds `--features`, `-F`, `--all-features` or `--no-default-features`. The same holds for a `-p` or `--exclude` value that is not the name of a member, such as `name@version` or a pattern, and for `--exclude` without `--workspace`. So `-p x@version` builds and tests that package alone, as cargo does.
 
-A call without cargo arguments runs the check's default arguments, unless `--changed` or a member directory narrows it. On a clean tree it is a cached pass after `nix flake check`.
+A call without cargo arguments runs the check's default arguments, unless `--changed` or a member directory narrows it. On a clean tree it is a cached pass after `nix flake check`, except for `check`, which has no flake check.
 
 Doctests run only when the call tests the whole workspace and nothing narrows it. `-p`, `--exclude`, a member directory, `-E`, a test name or a target flag such as `--lib` skips them. `--changed` skips them as well, unless a changed file lies outside every member. `-p x --workspace` and `--workspace` in a member directory test the whole workspace, so their doctests run. When the doctests are skipped, the command prints why.
 
@@ -46,7 +47,7 @@ Doctests run only when the call tests the whole workspace and nothing narrows it
 
 | Subcommand | Result |
 | --- | --- |
-| `test`, `clippy` | A pass cached in the store. A repeated call prints `cached pass`. A call that needs a run another call is building waits for it. |
+| `test`, `clippy`, `check` (alias `c`) | A pass cached in the store. A repeated call prints `cached pass`. A call that needs a run another call is building waits for it. `check` starts from the compiled dependencies, never from a workspace base. |
 | `build` | Executables and `cdylib` and `staticlib` files copied into `<target directory>/<profile directory>/`. |
 | `run` (alias `r`) | The binaries copied as `build` does, then the chosen binary started in place of `crane-cargo` with the program arguments and with `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION` and `CARGO_BIN_NAME` set. Only the program writes to standard output. |
 | `doc` | `<target directory>/doc`, replaced. It always passes `--no-deps`. |

@@ -337,6 +337,16 @@ mod tests {
                 "clippy does not take --changed",
             ),
             (
+                Subcommand::Check,
+                &["--base", "x"],
+                "check does not take --base",
+            ),
+            (
+                Subcommand::Check,
+                &["--changed"],
+                "check does not take --changed",
+            ),
+            (
                 Subcommand::Doc,
                 &["--base", "x"],
                 "doc does not take --base",
@@ -466,6 +476,7 @@ mod tests {
             Subcommand::Test,
             Subcommand::Build,
             Subcommand::Clippy,
+            Subcommand::Check,
             Subcommand::Doc,
             Subcommand::LlvmCov,
             Subcommand::Tarpaulin,

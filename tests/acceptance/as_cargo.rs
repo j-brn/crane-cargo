@@ -131,6 +131,23 @@ fn test_under_the_name_cargo_passes_with_no_other_cargo_on_the_path() {
 }
 
 #[test]
+#[ignore = "needs a Nix daemon"]
+fn check_under_the_name_cargo_runs_through_crane() {
+    let repo = Repo::new();
+
+    call_as_cargo_in(
+        &repo.workspace(),
+        &["check", "--rerun"],
+        Some(&real_cargo()),
+    )
+    .assert_success();
+    call_as_cargo_in(&repo.workspace(), &["c"], Some(&real_cargo()))
+        .assert_success()
+        .assert_contains("cached pass");
+    assert!(!repo.path("target").exists());
+}
+
+#[test]
 #[ignore = "needs the dev shell"]
 fn a_real_cargo_that_is_crane_cargo_itself_is_an_error() {
     let repo = Repo::unlocked();

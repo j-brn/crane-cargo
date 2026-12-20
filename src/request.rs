@@ -10,6 +10,7 @@ pub(crate) enum Subcommand {
     Test,
     Build,
     Clippy,
+    Check,
     Doc,
     LlvmCov,
     Tarpaulin,
@@ -23,6 +24,7 @@ impl Subcommand {
             Self::Test => "test",
             Self::Build => "build",
             Self::Clippy => "clippy",
+            Self::Check => "check",
             Self::Doc => "doc",
             Self::LlvmCov => "llvm-cov",
             Self::Tarpaulin => "tarpaulin",
@@ -37,6 +39,7 @@ impl Subcommand {
             Self::Test
             | Self::Build
             | Self::Clippy
+            | Self::Check
             | Self::Doc
             | Self::LlvmCov
             | Self::Tarpaulin => self,
@@ -116,6 +119,7 @@ mod tests {
             (Subcommand::Test, "test", "test"),
             (Subcommand::Build, "build", "build"),
             (Subcommand::Clippy, "clippy", "clippy"),
+            (Subcommand::Check, "check", "check"),
             (Subcommand::Doc, "doc", "doc"),
             (Subcommand::LlvmCov, "llvm-cov", "llvm-cov"),
             (Subcommand::Tarpaulin, "tarpaulin", "tarpaulin"),

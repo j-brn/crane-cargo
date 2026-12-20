@@ -105,6 +105,14 @@ impl BasedArgs {
     }
 }
 
+/// The flag of a subcommand whose passing result is cached.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RerunArgs {
+    /// Run again although the result is cached
+    #[arg(long, overrides_with = "rerun")]
+    rerun: bool,
+}
+
 /// The arguments of `crane-cargo test`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct TestArgs {
@@ -113,9 +121,8 @@ pub(crate) struct TestArgs {
     /// Run only the tests of packages changed since --base, or HEAD
     #[arg(long, overrides_with = "changed")]
     changed: bool,
-    /// Run again although the result is cached
-    #[arg(long, overrides_with = "rerun")]
-    rerun: bool,
+    #[command(flatten)]
+    rerun: RerunArgs,
 }
 
 /// The arguments of `crane-cargo clippy`.
@@ -123,9 +130,17 @@ pub(crate) struct TestArgs {
 pub(crate) struct ClippyArgs {
     #[command(flatten)]
     based: BasedArgs,
-    /// Run again although the result is cached
-    #[arg(long, overrides_with = "rerun")]
-    rerun: bool,
+    #[command(flatten)]
+    rerun: RerunArgs,
+}
+
+/// The arguments of `crane-cargo check`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct CheckArgs {
+    #[command(flatten)]
+    call: CallArgs,
+    #[command(flatten)]
+    rerun: RerunArgs,
 }
 
 /// A subcommand of `crane-cargo` and the hidden guard.
@@ -159,6 +174,13 @@ pub(crate) enum Invocation {
         after_help = "Every other argument goes to cargo clippy."
     )]
     Clippy(ClippyArgs),
+    /// Run cargo check through crane on the compiled dependencies.
+    #[command(
+        name = Subcommand::Check.name(),
+        visible_alias = "c",
+        after_help = "Every other argument goes to cargo check."
+    )]
+    Check(CheckArgs),
     /// Build the documentation through crane and copy it into the target directory.
     #[command(
         name = Subcommand::Doc.name(),
@@ -229,11 +251,22 @@ impl Invocation {
                 Subcommand::Test,
                 args.based.split(),
                 args.changed,
-                args.rerun,
+                args.rerun.rerun,
             ),
             Self::Build(args) => (Subcommand::Build, args.split(), false, false),
             Self::Run(args) => (Subcommand::Run, args.split(), false, false),
-            Self::Clippy(args) => (Subcommand::Clippy, args.based.split(), false, args.rerun),
+            Self::Clippy(args) => (
+                Subcommand::Clippy,
+                args.based.split(),
+                false,
+                args.rerun.rerun,
+            ),
+            Self::Check(args) => (
+                Subcommand::Check,
+                args.call.split(),
+                false,
+                args.rerun.rerun,
+            ),
             Self::Doc(call) => (Subcommand::Doc, call.split(), false, false),
             Self::LlvmCov(call) => (Subcommand::LlvmCov, call.split(), false, false),
             Self::Tarpaulin(call) => (Subcommand::Tarpaulin, call.split(), false, false),
@@ -451,6 +484,7 @@ mod tests {
                 Subcommand::Clippy,
                 &["--base", "--rerun", "--add-untracked"],
             ),
+            (Subcommand::Check, &["--rerun", "--add-untracked"]),
             (Subcommand::Doc, &["--add-untracked"]),
             (Subcommand::LlvmCov, &["--add-untracked"]),
             (Subcommand::Tarpaulin, &["--add-untracked"]),
@@ -477,6 +511,7 @@ mod tests {
     fn short_forms_name_their_subcommands() {
         for (short, subcommand) in [
             ("b", Subcommand::Build),
+            ("c", Subcommand::Check),
             ("d", Subcommand::Doc),
             ("r", Subcommand::Run),
             ("t", Subcommand::Test),
@@ -495,7 +530,9 @@ mod tests {
             (Some("llvm-cov"), FirstArgument::Call),
             (Some("tarpaulin"), FirstArgument::Call),
             (Some("run"), FirstArgument::Call),
+            (Some("check"), FirstArgument::Call),
             (Some("b"), FirstArgument::Call),
+            (Some("c"), FirstArgument::Call),
             (Some("d"), FirstArgument::Call),
             (Some("r"), FirstArgument::Call),
             (Some("t"), FirstArgument::Call),
@@ -507,8 +544,6 @@ mod tests {
             (Some("fmt"), FirstArgument::Unknown),
             (Some("udeps"), FirstArgument::Unknown),
             (Some("+nightly"), FirstArgument::Unknown),
-            (Some("check"), FirstArgument::Unknown),
-            (Some("c"), FirstArgument::Unknown),
         ] {
             assert_eq!(
                 FirstArgument::of(argument.map(OsStr::new)),
