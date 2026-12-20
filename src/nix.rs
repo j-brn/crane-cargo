@@ -210,15 +210,15 @@ pub(crate) enum Offer {
 ///
 /// Fails when nix cannot start or its answer cannot be read.
 pub(crate) fn offer(dir: &Path, system: &str) -> Result<Offer> {
-    let output = Command::new("nix")
-        .current_dir(dir)
-        .args(["eval", "--json", "--no-write-lock-file", ".#.", "--apply"])
-        .arg(format!(
-            "flake: (flake.{CRANE_CARGO} or {{ }}) ? \"{}\"",
-            escape_string(system)
-        ))
-        .output()
-        .context("cannot run nix")?;
+    let output = process::output(
+        Command::new("nix")
+            .current_dir(dir)
+            .args(["eval", "--json", "--no-write-lock-file", ".#.", "--apply"])
+            .arg(format!(
+                "flake: (flake.{CRANE_CARGO} or {{ }}) ? \"{}\"",
+                escape_string(system)
+            )),
+    )?;
 
     if !output.status.success() {
         return Ok(Offer::Unevaluated(unevaluated(dir, &output.stderr)));

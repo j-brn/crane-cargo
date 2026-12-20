@@ -98,10 +98,7 @@ impl WorkingTree {
     ///
     /// Fails when git cannot start or fails for another reason.
     pub(crate) fn open() -> Result<Option<Self>> {
-        let output = Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .output()
-            .context("cannot run git")?;
+        let output = process::output(Command::new("git").args(["rev-parse", "--show-toplevel"]))?;
 
         match output.status.code() {
             Some(0) => Ok(Some(Self {
@@ -145,7 +142,7 @@ impl WorkingTree {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.command(args).output().context("cannot run git")
+        process::output(&mut self.command(args))
     }
 
     /// The untracked files that git does not ignore.

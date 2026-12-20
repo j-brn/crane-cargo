@@ -13,11 +13,18 @@ use anyhow::{Context, Result, bail};
 /// Fails when the program cannot start or exits unsuccessfully; the message
 /// carries its standard error.
 pub(crate) fn stdout(command: &mut Command) -> Result<Vec<u8>> {
-    let output = command
-        .output()
-        .with_context(|| format!("cannot run {}", program(command)))?;
+    finish(output(command)?, command)
+}
 
-    finish(command, output)
+/// Runs `command` and returns its output whatever the exit status.
+///
+/// # Errors
+///
+/// Fails when the program cannot start.
+pub(crate) fn output(command: &mut Command) -> Result<Output> {
+    command
+        .output()
+        .with_context(|| format!("cannot run {}", program(command)))
 }
 
 /// Runs `command` with its standard error passed through to the terminal and
@@ -51,7 +58,7 @@ pub(crate) fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim().to_owned()
 }
 
-fn finish(command: &Command, output: Output) -> Result<Vec<u8>> {
+fn finish(output: Output, command: &Command) -> Result<Vec<u8>> {
     if !output.status.success() {
         let message = text(&output.stderr);
         let separator = if message.is_empty() { "" } else { ": " };

@@ -3,7 +3,9 @@
 
 mod flag;
 mod parsed;
+mod run;
 mod selection;
+mod test_rewrite;
 
 pub(crate) use flag::Rejected;
 pub(crate) use parsed::Parsed;
