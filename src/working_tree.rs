@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::process;
 
+// git's exit code for a fatal error, which covers both no work tree and one
+// git refuses, such as a repository of another owner.
+const GIT_FATAL: i32 = 128;
 const BUILD_FILES: [&str; 5] = [
     "Cargo.toml",
     "Cargo.lock",
@@ -65,19 +68,53 @@ pub(crate) struct WorkingTree {
     root: PathBuf,
 }
 
+/// The directory of the flake nix finds from a directory of a working tree,
+/// with the flake's files.
+#[derive(Debug)]
+pub(crate) struct FlakeDir {
+    path: PathBuf,
+    files: [PathBuf; 2],
+}
+
+impl FlakeDir {
+    /// The directory itself, which holds the `flake.nix`.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The `flake.nix` and `flake.lock`, relative to the root of the working
+    /// tree.
+    pub(crate) fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+}
+
 impl WorkingTree {
-    /// Opens the working tree that contains the working directory.
+    /// Opens the working tree that contains the working directory, or `None`
+    /// when git finds none there or finds one it refuses, such as a repository
+    /// of another owner.
     ///
     /// # Errors
     ///
-    /// Fails outside a git repository.
-    pub(crate) fn open() -> Result<Self> {
-        let output = process::stdout(Command::new("git").args(["rev-parse", "--show-toplevel"]))
-            .context("crane-cargo needs a git repository")?;
+    /// Fails when git cannot start or fails for another reason.
+    pub(crate) fn open() -> Result<Option<Self>> {
+        let output = Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .context("cannot run git")?;
 
-        Ok(Self {
-            root: PathBuf::from(process::text(&output)),
-        })
+        match output.status.code() {
+            Some(0) => Ok(Some(Self {
+                root: PathBuf::from(OsStr::from_bytes(
+                    output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout),
+                )),
+            })),
+            Some(GIT_FATAL) => Ok(None),
+            _ => bail!(
+                "cannot find the git working tree: {}",
+                process::text(&output.stderr)
+            ),
+        }
     }
 
     /// The top directory of the working tree.
@@ -183,18 +220,19 @@ impl WorkingTree {
         yes_or_no(&output, "cannot compare a revision with the working tree").map(|same| !same)
     }
 
-    /// The `flake.nix` and `flake.lock` of the flake nix finds from `dir`: in
-    /// the nearest directory from `dir` up to the root that holds a
-    /// `flake.nix`.
-    pub(crate) fn flake_files(&self, dir: &Path) -> [PathBuf; 2] {
-        let flake_dir = dir
+    /// The directory of the flake nix finds from `dir`: the nearest one from
+    /// `dir` up to the root that holds a `flake.nix`, or `None` when none does.
+    pub(crate) fn flake_dir(&self, dir: &Path) -> Option<FlakeDir> {
+        let path = dir
             .ancestors()
             .take_while(|ancestor| ancestor.starts_with(&self.root))
-            .find(|ancestor| ancestor.join("flake.nix").exists())
-            .and_then(|ancestor| ancestor.strip_prefix(&self.root).ok())
-            .unwrap_or(Path::new(""));
+            .find(|ancestor| ancestor.join("flake.nix").exists())?;
+        let relative = path.strip_prefix(&self.root).ok()?;
 
-        ["flake.nix", "flake.lock"].map(|name| flake_dir.join(name))
+        Some(FlakeDir {
+            path: path.to_owned(),
+            files: ["flake.nix", "flake.lock"].map(|name| relative.join(name)),
+        })
     }
 
     /// Whether the tracked files, the index included, match `HEAD`. Untracked
@@ -338,41 +376,54 @@ mod tests {
         fs::create_dir(dir.path().join("sub")).expect("create a directory");
         fs::write(dir.path().join("sub/flake.nix"), "{ }").expect("write a file");
         let head = commit(&tree, "flake");
-        let flake = tree.flake_files(&dir.path().join("sub"));
+        let flake_dir = tree.flake_dir(&dir.path().join("sub")).expect("a flake");
 
         fs::write(dir.path().join("other.rs"), "").expect("write a file");
         git(&tree, &["add", "other.rs"]);
 
-        assert!(!tree.differs(&head, &flake).expect("compare"));
+        assert!(!tree.differs(&head, flake_dir.files()).expect("compare"));
 
         fs::write(dir.path().join("sub/flake.lock"), "{ }").expect("write a file");
         git(&tree, &["add", "sub/flake.lock"]);
 
-        assert!(tree.differs(&head, &flake).expect("compare"));
+        assert!(tree.differs(&head, flake_dir.files()).expect("compare"));
     }
 
     #[test]
-    fn the_flake_is_the_nearest_one_up_to_the_root() {
+    fn the_flake_dir_is_the_nearest_one_up_to_the_root() {
         let (dir, tree) = initialised();
         let deeper = dir.path().join("sub/deeper");
         fs::create_dir_all(&deeper).expect("create a directory");
 
-        assert_eq!(
-            tree.flake_files(&deeper),
-            ["flake.nix", "flake.lock"].map(PathBuf::from)
-        );
+        assert!(tree.flake_dir(&deeper).is_none());
 
         fs::write(dir.path().join("flake.nix"), "{ }").expect("write a file");
+
+        let top = tree.flake_dir(&deeper).expect("a flake");
+
+        assert_eq!(top.path(), dir.path());
+        assert_eq!(top.files(), ["flake.nix", "flake.lock"].map(PathBuf::from));
+
         fs::write(dir.path().join("sub/flake.nix"), "{ }").expect("write a file");
 
+        let sub = tree.flake_dir(&deeper).expect("a flake");
+
+        assert_eq!(sub.path(), dir.path().join("sub"));
         assert_eq!(
-            tree.flake_files(&deeper),
+            sub.files(),
             ["sub/flake.nix", "sub/flake.lock"].map(PathBuf::from)
         );
-        assert_eq!(
-            tree.flake_files(dir.path()),
-            ["flake.nix", "flake.lock"].map(PathBuf::from)
-        );
+    }
+
+    #[test]
+    fn a_flake_above_the_root_is_not_found() {
+        let outer = tempfile::tempdir().expect("temporary directory");
+        let root = outer.path().join("repository");
+        fs::create_dir(&root).expect("create a directory");
+        fs::write(outer.path().join("flake.nix"), "{ }").expect("write a file");
+        let tree = WorkingTree { root };
+
+        assert!(tree.flake_dir(tree.root()).is_none());
     }
 
     #[test]

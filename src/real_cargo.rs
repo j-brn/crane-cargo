@@ -39,11 +39,16 @@ pub(crate) enum Reason {
     UnknownSubcommand,
     /// No argument, a first argument that is a flag, or `help`.
     TopLevel,
+    /// The working directory is in no crane-cargo project: no git work tree,
+    /// no `flake.nix` up to its top level, or a flake that offers no
+    /// crane-cargo for this system or does not evaluate.
+    NotAProject,
 }
 
 fn goes_to_real_cargo(invoked: Invoked, reason: Reason) -> bool {
     match (reason, invoked) {
-        (Reason::UnknownSubcommand, _) | (Reason::TopLevel, Invoked::Cargo) => true,
+        (Reason::UnknownSubcommand | Reason::NotAProject, _)
+        | (Reason::TopLevel, Invoked::Cargo) => true,
         (Reason::TopLevel, Invoked::CraneCargo) => false,
     }
 }
@@ -132,6 +137,16 @@ mod tests {
             Invoked::Cargo,
             Reason::UnknownSubcommand
         ));
+    }
+
+    #[test]
+    fn a_call_outside_a_crane_cargo_project_goes_to_the_real_cargo_as_crane_cargo() {
+        assert!(goes_to_real_cargo(Invoked::CraneCargo, Reason::NotAProject));
+    }
+
+    #[test]
+    fn a_call_outside_a_crane_cargo_project_goes_to_the_real_cargo_as_cargo() {
+        assert!(goes_to_real_cargo(Invoked::Cargo, Reason::NotAProject));
     }
 
     #[test]

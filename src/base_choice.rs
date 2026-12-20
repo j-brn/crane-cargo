@@ -1,8 +1,7 @@
 //! Which workspace base a call of `test`, `build` or `clippy` uses, and what
 //! it keeps as the recorded base.
 
-use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::slice;
 
 use anyhow::{Error, Result};
@@ -99,6 +98,7 @@ pub(crate) fn explicit(
 /// evaluated.
 pub(crate) fn automatic(
     tree: &WorkingTree,
+    flake_files: &[PathBuf],
     files: BaseFiles,
     evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
@@ -107,14 +107,15 @@ pub(crate) fn automatic(
     };
 
     if tree.is_clean()? {
-        on_clean_tree(tree, files, head, evaluate)
+        on_clean_tree(tree, flake_files, files, head, evaluate)
     } else {
-        on_dirty_tree(tree, files, head, evaluate)
+        on_dirty_tree(tree, flake_files, files, head, evaluate)
     }
 }
 
 fn on_clean_tree(
     tree: &WorkingTree,
+    flake_files: &[PathBuf],
     files: BaseFiles,
     head: Commit,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
@@ -137,7 +138,7 @@ fn on_clean_tree(
         && !(tree_base_built && plan.artifacts == plan.tree_base)
         && !plan.runs.iter().all(Derivation::outputs_valid)
     {
-        match first_accepted(tree, &[candidate], &mut evaluate) {
+        match first_accepted(tree, flake_files, &[candidate], &mut evaluate) {
             Ok((picked, revision)) => {
                 return Ok(Chosen::picked(picked, files, revision, head, true));
             }
@@ -153,6 +154,7 @@ fn on_clean_tree(
 
 fn on_dirty_tree(
     tree: &WorkingTree,
+    flake_files: &[PathBuf],
     files: BaseFiles,
     head: Commit,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
@@ -163,7 +165,7 @@ fn on_dirty_tree(
             "its build at {} failed; --base HEAD tries again",
             head.short()
         )),
-        candidates => first_accepted(tree, candidates, &mut evaluate),
+        candidates => first_accepted(tree, flake_files, candidates, &mut evaluate),
     };
 
     match attempt {
@@ -200,15 +202,15 @@ fn candidates<'a>(
 // unevaluated, so an edited flake never has the committed one evaluated.
 fn first_accepted(
     tree: &WorkingTree,
+    flake_files: &[PathBuf],
     candidates: &[&Commit],
     evaluate: &mut impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<(Plan, Commit), String> {
-    let flake = tree.flake_files(&env::current_dir().map_err(|error| error.to_string())?);
     let mut url = None;
     let mut reason = String::new();
 
     for revision in candidates {
-        reason = match tree.differs(revision, &flake) {
+        reason = match tree.differs(revision, flake_files) {
             Ok(false) => {
                 let url = match &url {
                     Some(url) => url,

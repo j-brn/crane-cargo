@@ -11,11 +11,12 @@ use crate::cargo_args::Parsed;
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
 use crate::install;
-use crate::nix::{self, Derivation, Mode, OutLink, Plan};
+use crate::nix::{self, Derivation, Mode, Offer, OutLink, Plan};
+use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::request::{Base, Request, Subcommand};
 use crate::run_lock;
-use crate::working_tree::{self, WorkingTree};
+use crate::working_tree::{self, FlakeDir, WorkingTree};
 use crate::workspace::Workspace;
 
 struct Call {
@@ -23,18 +24,27 @@ struct Call {
     own: OwnFlags<Base>,
     parsed: Parsed,
     tree: WorkingTree,
+    flake_dir: FlakeDir,
     workspace: Workspace,
     system: String,
 }
 
-/// Runs `subcommand` with its own flags and the arguments for cargo.
+/// Runs `subcommand` with its own flags and the arguments for cargo, or hands
+/// the call to the real cargo outside a crane-cargo project.
 ///
 /// # Errors
 ///
 /// Fails when the arguments are rejected, an untracked source file is not
 /// added, or a command it relies on fails.
 pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Result<()> {
-    let tree = WorkingTree::open()?;
+    let Some(Project {
+        tree,
+        flake_dir,
+        system,
+    }) = project()?
+    else {
+        return real_cargo::hand_over(Reason::NotAProject);
+    };
     let workspace = Workspace::load(Path::new("."))?;
     let mut parsed = Parsed::parse(subcommand, args)?;
 
@@ -57,8 +67,9 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
         },
         parsed,
         tree,
+        flake_dir,
         workspace,
-        system: nix::system()?,
+        system,
     };
     let (request, chosen) = call.plan_with_untracked()?;
 
@@ -67,6 +78,36 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
     }
 
     call.execute(&request, chosen)
+}
+
+struct Project {
+    tree: WorkingTree,
+    flake_dir: FlakeDir,
+    system: String,
+}
+
+fn project() -> Result<Option<Project>> {
+    let Some(tree) = WorkingTree::open()? else {
+        return Ok(None);
+    };
+    let Some(flake_dir) = tree.flake_dir(&env::current_dir()?) else {
+        return Ok(None);
+    };
+    let system = nix::system()?;
+
+    match nix::offer(flake_dir.path(), &system)? {
+        Offer::Offered => Ok(Some(Project {
+            tree,
+            flake_dir,
+            system,
+        })),
+        Offer::NotOffered => Ok(None),
+        Offer::Unevaluated(reason) => {
+            eprintln!("warning: running the real cargo: {}", printable(&reason));
+
+            Ok(None)
+        }
+    }
 }
 
 fn resolve_base(tree: &WorkingTree, revision: &str) -> Result<Base> {
@@ -185,7 +226,9 @@ impl Call {
 
         match &self.own.base {
             BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files()?, base, evaluate),
-            BaseFlag::Automatic => base_choice::automatic(&self.tree, files()?, evaluate),
+            BaseFlag::Automatic => {
+                base_choice::automatic(&self.tree, self.flake_dir.files(), files()?, evaluate)
+            }
             BaseFlag::None => base_choice::without(evaluate),
         }
     }

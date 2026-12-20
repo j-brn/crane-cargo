@@ -1,7 +1,7 @@
 //! Everything `crane-cargo` asks of the `nix` command, and the Nix text it writes.
 
 use std::fs;
-use std::path::{Component, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +12,8 @@ use crate::request::{self, Request};
 
 const STORE_DIR: &str = "/nix/store/";
 const STORE_HASH_LEN: usize = 32;
+const CRANE_CARGO: &str = "lib.crane-cargo";
+const REASON_LIMIT: usize = 200;
 
 /// A store derivation path: `/nix/store/<hash>-<name>.drv`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -122,7 +124,7 @@ impl Plan {
     ///
     /// Fails when `nix eval` fails or its answer is not a valid plan.
     pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Self> {
-        let attribute = format!(".#lib.crane-cargo.{system}.plan");
+        let attribute = format!(".#{CRANE_CARGO}.{system}.plan");
         let output = process::stdout(
             Command::new("nix")
                 .args(["eval", "--json", &attribute, "--apply"])
@@ -192,6 +194,63 @@ pub(crate) fn system() -> Result<String> {
     Ok(process::text(&output))
 }
 
+/// Whether a flake offers crane-cargo for a system.
+pub(crate) enum Offer {
+    /// The flake offers crane-cargo for the system.
+    Offered,
+    /// The flake offers no crane-cargo for the system.
+    NotOffered,
+    /// The flake does not evaluate; the text says so in one line.
+    Unevaluated(String),
+}
+
+/// Whether the flake in `dir` offers crane-cargo for `system`.
+///
+/// # Errors
+///
+/// Fails when nix cannot start or its answer cannot be read.
+pub(crate) fn offer(dir: &Path, system: &str) -> Result<Offer> {
+    let output = Command::new("nix")
+        .current_dir(dir)
+        .args(["eval", "--json", "--no-write-lock-file", ".#.", "--apply"])
+        .arg(format!(
+            "flake: (flake.{CRANE_CARGO} or {{ }}) ? \"{}\"",
+            escape_string(system)
+        ))
+        .output()
+        .context("cannot run nix")?;
+
+    if !output.status.success() {
+        return Ok(Offer::Unevaluated(unevaluated(dir, &output.stderr)));
+    }
+
+    let offered: bool =
+        serde_json::from_slice(&output.stdout).context("cannot read what the flake offers")?;
+
+    Ok(if offered {
+        Offer::Offered
+    } else {
+        Offer::NotOffered
+    })
+}
+
+fn unevaluated(dir: &Path, stderr: &[u8]) -> String {
+    let text = process::text(stderr);
+    let flake = format!("the flake in {} did not evaluate", dir.display());
+
+    match text
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("error: "))
+    {
+        Some(reason) => format!(
+            "{flake}: {}",
+            reason.chars().take(REASON_LIMIT).collect::<String>()
+        ),
+        None => flake,
+    }
+}
+
 /// The resolved flake reference of the flake in the working directory.
 pub(crate) fn resolved_url() -> Result<String> {
     let output = process::stdout(Command::new("nix").args(["flake", "metadata", "--json", "."]))?;
@@ -237,12 +296,13 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use serde_json::json;
 
     use super::{
-        Derivation, Plan, apply_expression, escape_string, flake_reference, request_expression,
+        Derivation, Plan, REASON_LIMIT, apply_expression, escape_string, flake_reference,
+        request_expression, unevaluated,
     };
     use crate::request::{Base, Request, Subcommand};
     use crate::working_tree::Commit;
@@ -317,6 +377,36 @@ mod tests {
             flake_reference("git+file:///r?dir=sub", "abc"),
             "git+file:///r?dir=sub&rev=abc"
         );
+    }
+
+    #[test]
+    fn an_unevaluated_flake_names_the_innermost_nix_error() {
+        let nested = b"error:\n       \xe2\x80\xa6 while evaluating the flake\n\n       \
+                       error: syntax error, unexpected end of file\n       at /nix/store/x/flake.nix:2:1:\n";
+
+        assert_eq!(
+            unevaluated(Path::new("/r"), nested),
+            "the flake in /r did not evaluate: syntax error, unexpected end of file"
+        );
+    }
+
+    #[test]
+    fn an_unevaluated_flake_without_an_error_line_names_no_reason() {
+        assert_eq!(
+            unevaluated(Path::new("/r"), b"something else\n"),
+            "the flake in /r did not evaluate"
+        );
+    }
+
+    #[test]
+    fn the_reason_an_unevaluated_flake_gives_is_cut_to_its_limit() {
+        let stderr = format!("error: {}\n", "\u{e9}".repeat(REASON_LIMIT + 1));
+        let expected = format!(
+            "the flake in /r did not evaluate: {}",
+            "\u{e9}".repeat(REASON_LIMIT)
+        );
+
+        assert_eq!(unevaluated(Path::new("/r"), stderr.as_bytes()), expected);
     }
 
     #[test]

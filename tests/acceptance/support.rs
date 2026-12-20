@@ -45,6 +45,20 @@ impl Outcome {
         format!("{}\n{}", self.stdout, self.stderr)
     }
 
+    /// The first line of standard error, and the outcome without it.
+    pub(crate) fn split_first_stderr_line(&self) -> (&str, Self) {
+        let (first, rest) = self.stderr.split_once('\n').unwrap_or((&self.stderr, ""));
+
+        (
+            first,
+            Self {
+                status: self.status,
+                stdout: self.stdout.clone(),
+                stderr: rest.to_owned(),
+            },
+        )
+    }
+
     pub(crate) fn assert_success(&self) -> &Self {
         assert!(self.status.success(), "the command failed:\n{}", self.all());
 
