@@ -5,7 +5,8 @@ use std::fs;
 use serde_json::Value;
 
 use crate::support::{
-    Outcome, Repo, TEST_BUILD, base_link, call_in, git, record_file, short, tool, unique_stamp,
+    Outcome, Repo, TEST_BUILD, base_link, call_in, git, plant_stale_link, record_file, short, tool,
+    unique_stamp,
 };
 
 const CLIPPY: &str = "clippy-dev-base";
@@ -393,4 +394,27 @@ fn changed_runs_the_dependents_and_narrows_to_the_member_directory() {
         .assert_success()
         .assert_lacks("renders_lines_as_slice")
         .assert_lacks("greeting_comes_from_outside_the_workspace");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_call_that_links_a_base_removes_the_stale_artifacts_link() {
+    let repo = Repo::new();
+    let head = repo.head();
+    let link = plant_stale_link(&repo, "test-dev-artifacts");
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_automatic_base(&head);
+
+    assert!(link.symlink_metadata().is_err());
+
+    let link = plant_stale_link(&repo, "test-dev-artifacts");
+
+    repo.call(&["test", "--base", "HEAD", "-p", "leaf"])
+        .assert_success()
+        .assert_used_the_base();
+
+    assert!(link.symlink_metadata().is_err());
 }

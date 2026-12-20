@@ -2,7 +2,7 @@
 //! it keeps as the recorded base.
 
 use std::path::{Path, PathBuf};
-use std::slice;
+use std::{fs, io, slice};
 
 use anyhow::{Error, Result};
 
@@ -249,6 +249,15 @@ fn last_line(error: &Error) -> String {
         .to_owned()
 }
 
+// A link left at the old artifacts would keep them from being collected.
+fn unlink(link: &Path) {
+    if let Err(error) = fs::remove_file(link)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("warning: cannot remove {}: {error}", link.display());
+    }
+}
+
 fn build(derivation: &Derivation, link: &Path) -> Result<()> {
     nix::build(
         slice::from_ref(derivation),
@@ -280,6 +289,8 @@ impl Chosen {
     /// Builds the plan's artifacts and keeps its base. A base the call records
     /// is linked as the recorded base, other artifacts at
     /// `<directory>/<subcommand>-<profile>-artifacts`.
+    /// The artifacts link is removed when the call links the artifacts as the
+    /// recorded base.
     /// When an automatic base fails to build, the call goes on with the plan
     /// `evaluate` gives without a base. A picked base is named in a note.
     ///
@@ -293,10 +304,15 @@ impl Chosen {
         profile: &str,
         evaluate: impl FnOnce(Option<&Base>) -> Result<Plan>,
     ) -> Result<Self> {
+        let link = directory.join(format!(
+            "{}-{profile}-artifacts",
+            subcommand.planned().name()
+        ));
         let chosen = match (&self.keep, &self.plan.artifacts) {
             (Keep::Explicit { files, head }, Some(artifacts)) => {
                 build(artifacts, files.link())?;
                 files.keep(head, artifacts);
+                unlink(&link);
 
                 return Ok(self);
             }
@@ -315,6 +331,7 @@ impl Chosen {
                 if build(artifacts, files.link()).is_ok() {
                     files.keep(revision, artifacts);
                     eprintln!("note: {action} the workspace base at {}", revision.short());
+                    unlink(&link);
 
                     return Ok(self);
                 }
@@ -332,9 +349,7 @@ impl Chosen {
         };
 
         if let Some(artifacts) = &chosen.plan.artifacts {
-            let name = format!("{}-{profile}-artifacts", subcommand.planned().name());
-
-            build(artifacts, &directory.join(name))?;
+            build(artifacts, &link)?;
         }
 
         chosen.keep_tree_base();

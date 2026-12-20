@@ -153,6 +153,17 @@ pub(crate) fn base_link(repo: &Repo, name: &str) -> PathBuf {
     repo.root().join(".git/crane-cargo").join(name)
 }
 
+/// Plants a link to a store path that no longer exists at `name` under the
+/// repository's `.git/crane-cargo`, and returns its path.
+pub(crate) fn plant_stale_link(repo: &Repo, name: &str) -> PathBuf {
+    let link = base_link(repo, name);
+
+    fs::create_dir_all(link.parent().expect("a parent")).expect("create directory");
+    unix_fs::symlink("/nix/store/stale", &link).expect("create link");
+
+    link
+}
+
 /// The record file next to the link of the recorded base `name`.
 pub(crate) fn record_file(repo: &Repo, name: &str) -> PathBuf {
     base_link(repo, &format!("{name}.json"))
