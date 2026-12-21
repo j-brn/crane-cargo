@@ -32,6 +32,7 @@ const REPOSITORY_VARIABLES: [&str; 6] = [
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
+const PLANS: &str = "plans";
 
 pub(crate) struct Repo {
     dir: TempDir,
@@ -199,7 +200,12 @@ pub(crate) fn record_json(repo: &Repo, name: &str) -> Value {
 
 /// The file that holds the recorded plans of the repository.
 pub(crate) fn plans_file(repo: &Repo) -> PathBuf {
-    record_file(repo, "plans")
+    record_file(repo, PLANS)
+}
+
+/// The recorded plans of the repository, read as JSON.
+pub(crate) fn plans_json(repo: &Repo) -> Value {
+    record_json(repo, PLANS)
 }
 
 pub(crate) fn short(revision: &str) -> &str {

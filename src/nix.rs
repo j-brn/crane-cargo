@@ -110,6 +110,22 @@ pub(crate) struct Plan {
     pub(crate) tree_base: Option<Derivation>,
 }
 
+#[cfg(test)]
+impl Plan {
+    /// A plan with two derivations, no notes and no tree base.
+    pub(crate) fn sample() -> Self {
+        Self {
+            runs: vec![Derivation::repeating('a', "x")],
+            artifacts: Some(Derivation::repeating('0', "y-1.0")),
+            notes: Vec::new(),
+            profile_dir: "debug".into(),
+            source_entries: vec!["src".into(), "Cargo.toml".into()],
+            workspace_base: false,
+            tree_base: None,
+        }
+    }
+}
+
 /// Whether a build leaves a link to its output.
 pub(crate) enum OutLink {
     None,
@@ -127,8 +143,8 @@ pub(crate) enum Mode {
 /// expression that holds the request.
 #[derive(Debug)]
 pub(crate) struct Evaluation {
-    pub(crate) attribute: String,
-    pub(crate) expression: String,
+    attribute: String,
+    expression: String,
 }
 
 impl Evaluation {
@@ -138,6 +154,16 @@ impl Evaluation {
             attribute: format!(".#{CRANE_CARGO}.{system}.plan"),
             expression: apply_expression(request),
         }
+    }
+
+    /// The flake attribute that holds the plan.
+    pub(crate) fn attribute(&self) -> &str {
+        &self.attribute
+    }
+
+    /// The `--apply` expression that holds the request.
+    pub(crate) fn expression(&self) -> &str {
+        &self.expression
     }
 
     /// Runs `nix eval` and reads the plan it prints.
@@ -399,18 +425,6 @@ mod tests {
         request
     }
 
-    fn plan() -> Plan {
-        Plan {
-            runs: vec![Derivation::repeating('a', "x")],
-            artifacts: Some(Derivation::repeating('0', "y-1.0")),
-            notes: Vec::new(),
-            profile_dir: "debug".into(),
-            source_entries: vec!["src".into(), "Cargo.toml".into()],
-            workspace_base: false,
-            tree_base: None,
-        }
-    }
-
     #[test]
     fn escapes_backslash_quote_and_interpolation() {
         assert_eq!(escape_string(r#"a\b"c${d}$e"#), r#"a\\b\"c\${d}$e"#);
@@ -545,12 +559,12 @@ mod tests {
 
     #[test]
     fn a_plan_names_its_derivations() {
-        assert_eq!(plan().derivations().count(), 2);
+        assert_eq!(Plan::sample().derivations().count(), 2);
     }
 
     #[test]
     fn a_good_plan_validates() {
-        plan().validate().expect("valid");
+        Plan::sample().validate().expect("valid");
     }
 
     #[test]
@@ -572,15 +586,15 @@ mod tests {
 
     #[test]
     fn each_plan_field_is_checked() {
-        let mut dir = plan();
+        let mut dir = Plan::sample();
         dir.profile_dir = "../x".into();
-        let mut nested = plan();
+        let mut nested = Plan::sample();
         nested.profile_dir = "a/b".into();
-        let mut absolute = plan();
+        let mut absolute = Plan::sample();
         absolute.source_entries.push("/etc".into());
-        let mut parent = plan();
+        let mut parent = Plan::sample();
         parent.source_entries.push("a/../../b".into());
-        let mut empty = plan();
+        let mut empty = Plan::sample();
         empty.source_entries.push(PathBuf::new());
 
         for (field, bad) in [

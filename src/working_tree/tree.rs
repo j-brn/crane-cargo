@@ -117,7 +117,7 @@ impl WorkingTree {
         Self::open_from(Command::new("git"))
     }
 
-    pub(super) fn open_from(mut git: Command) -> Result<Option<Self>> {
+    fn open_from(mut git: Command) -> Result<Option<Self>> {
         let output =
             process::output(without_repository(&mut git).args(["rev-parse", "--show-toplevel"]))?;
 
@@ -318,7 +318,7 @@ fn without_repository(command: &mut Command) -> &mut Command {
     command
 }
 
-pub(super) fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
+fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -340,9 +340,36 @@ mod tests {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     use super::super::fixture::{commit, git, initialised, tracked_file};
     use super::{Commit, WorkingTree, seen_by_build, split_nul};
+
+    #[test]
+    fn a_git_dir_from_the_environment_does_not_move_the_root() {
+        let (dir, _tree) = tracked_file();
+        let sub = dir.path().join("sub");
+        let mut git = Command::new("git");
+
+        fs::create_dir(&sub).expect("create a directory");
+        git.current_dir(&sub)
+            .env("GIT_DIR", dir.path().join(".git"));
+
+        let opened = WorkingTree::open_from(git)
+            .expect("open the working tree")
+            .expect("a working tree");
+
+        assert_eq!(
+            opened.root(),
+            fs::canonicalize(dir.path()).expect("resolve the directory")
+        );
+        assert!(
+            opened
+                .command(["status"])
+                .get_envs()
+                .any(|(name, value)| name == "GIT_DIR" && value.is_none())
+        );
+    }
 
     #[test]
     fn a_repository_without_commits_has_no_head() {

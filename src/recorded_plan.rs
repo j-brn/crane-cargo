@@ -31,8 +31,8 @@ impl Key {
     pub(crate) fn new(flake_dir: &FlakeDir, evaluation: &Evaluation) -> Self {
         Self {
             flake_dir: flake_dir.relative().to_path_buf(),
-            attribute: evaluation.attribute.clone(),
-            expression: evaluation.expression.clone(),
+            attribute: evaluation.attribute().to_owned(),
+            expression: evaluation.expression().to_owned(),
         }
     }
 }
@@ -260,19 +260,6 @@ mod tests {
         .expect("a content")
     }
 
-    fn plan(profile_dir: &str) -> Plan {
-        serde_json::from_value(json!({
-            "runs": [Derivation::repeating('a', "x")],
-            "artifacts": null,
-            "notes": ["a note"],
-            "profileDir": profile_dir,
-            "sourceEntries": ["src"],
-            "workspaceBase": false,
-            "treeBase": Derivation::repeating('b', "y"),
-        }))
-        .expect("a plan")
-    }
-
     fn key(expression: &str) -> Key {
         Key {
             flake_dir: PathBuf::new(),
@@ -362,7 +349,10 @@ mod tests {
         plans.evaluate(checks, &key("e"), force, || {
             evaluations.set(evaluations.get() + 1);
 
-            Ok(plan("debug"))
+            Ok(Plan {
+                notes: vec!["a note".into()],
+                ..Plan::sample()
+            })
         })
     }
 
@@ -371,7 +361,14 @@ mod tests {
         let (_dir, plans) = plans();
         let one = content('1', None);
 
-        plans.keep(entry(one.clone(), "e", plan("debug")));
+        plans.keep(entry(
+            one.clone(),
+            "e",
+            Plan {
+                notes: vec!["a note".into()],
+                ..Plan::sample()
+            },
+        ));
 
         let back = found(&plans, &one, &key("e")).expect("a hit");
 
@@ -394,9 +391,16 @@ mod tests {
     fn keeping_replaces_the_entry_of_the_same_request_shape() {
         let (_dir, plans) = plans();
 
-        plans.keep(entry(content('1', None), "e", plan("debug")));
-        plans.keep(entry(content('1', None), "f", plan("debug")));
-        plans.keep(entry(content('2', None), "e", plan("release")));
+        plans.keep(entry(content('1', None), "e", Plan::sample()));
+        plans.keep(entry(content('1', None), "f", Plan::sample()));
+        plans.keep(entry(
+            content('2', None),
+            "e",
+            Plan {
+                profile_dir: "release".into(),
+                ..Plan::sample()
+            },
+        ));
 
         assert!(found(&plans, &content('1', None), &key("e")).is_none());
         assert!(found(&plans, &content('1', None), &key("f")).is_some());
@@ -416,7 +420,7 @@ mod tests {
             plans.keep(entry(
                 content('1', None),
                 &number.to_string(),
-                plan("debug"),
+                Plan::sample(),
             ));
         }
 
@@ -429,7 +433,7 @@ mod tests {
     fn a_bad_file_reads_as_empty_and_keeping_writes_the_current_header() {
         let (_dir, plans) = plans();
         let one = content('1', None);
-        let good = entry(one.clone(), "e", plan("debug"));
+        let good = entry(one.clone(), "e", Plan::sample());
         let write = |text: String| {
             fs::create_dir_all(plans.file.parent().expect("a parent")).expect("create directory");
             fs::write(&plans.file, text).expect("write the file");
@@ -439,7 +443,7 @@ mod tests {
         };
         let entries = json!([good]);
         let bad_head = json!([{"content": {"head": "x"}, "flakeDir": "", "attribute": "a",
-            "expression": "e", "plan": plan("debug")}]);
+            "expression": "e", "plan": Plan::sample()}]);
 
         for text in [
             "{\"nixConfig\":".to_owned(),
@@ -450,7 +454,7 @@ mod tests {
 
             assert!(found(&plans, &one, &key("e")).is_none());
 
-            plans.keep(entry(content('2', None), "f", plan("debug")));
+            plans.keep(entry(content('2', None), "f", Plan::sample()));
             let file: PlanRecord = record_file::read_or_default(&plans.file);
 
             assert_eq!(file.nix_config, plans.header);
@@ -467,8 +471,15 @@ mod tests {
         let (_dir, plans) = plans();
         let one = content('1', None);
 
-        plans.keep(entry(one.clone(), "bad", plan("a/b")));
-        plans.keep(entry(one.clone(), "e", plan("debug")));
+        plans.keep(entry(
+            one.clone(),
+            "bad",
+            Plan {
+                profile_dir: "a/b".into(),
+                ..Plan::sample()
+            },
+        ));
+        plans.keep(entry(one.clone(), "e", Plan::sample()));
 
         assert!(found(&plans, &one, &key("bad")).is_none());
         assert!(plans.find(&one, &key("e"), |_| false).is_none());
@@ -598,7 +609,7 @@ mod tests {
                 .evaluate(&checks, &key(expression), false, || {
                     evaluations.set(evaluations.get() + 1);
 
-                    Ok(plan("debug"))
+                    Ok(Plan::sample())
                 })
                 .expect("a plan");
         }
@@ -620,7 +631,10 @@ mod tests {
             .evaluate(&checks, &key("e"), true, || {
                 evaluations.set(evaluations.get() + 1);
 
-                Ok(plan("release"))
+                Ok(Plan {
+                    profile_dir: "release".into(),
+                    ..Plan::sample()
+                })
             })
             .expect("a plan");
 
@@ -649,7 +663,7 @@ mod tests {
 
     #[test]
     fn an_entry_is_written_flat() {
-        let written = serde_json::to_value(entry(content('1', None), "e", plan("debug")))
+        let written = serde_json::to_value(entry(content('1', None), "e", Plan::sample()))
             .expect("an entry as JSON");
         let mut names: Vec<_> = written.as_object().expect("an object").keys().collect();
 
