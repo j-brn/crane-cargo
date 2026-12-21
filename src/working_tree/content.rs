@@ -120,6 +120,7 @@ mod tests {
     use std::env;
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
 
     use super::super::fixture::{commit, git, initialised, object_count, tracked_file};
     use super::{INDEX_FILE, WorkingTree};
@@ -129,6 +130,37 @@ mod tests {
             .expect("read the content")
             .expect("a content")
             .tree
+    }
+
+    #[test]
+    fn a_git_dir_from_the_environment_moves_neither_the_root_nor_the_content() {
+        let (dir, _tree) = tracked_file();
+        let sub = dir.path().join("sub");
+        let mut git = Command::new("git");
+
+        fs::create_dir(&sub).expect("create a directory");
+        git.current_dir(&sub)
+            .env("GIT_DIR", dir.path().join(".git"));
+
+        let opened = WorkingTree::open_from(git)
+            .expect("open the working tree")
+            .expect("a working tree");
+
+        assert_eq!(
+            opened.root(),
+            fs::canonicalize(dir.path()).expect("resolve the directory")
+        );
+        assert_eq!(tree_of(&opened), None);
+
+        fs::write(dir.path().join("a.rs"), "two").expect("write a file");
+
+        assert!(tree_of(&opened).is_some());
+        assert!(
+            opened
+                .command(["status"])
+                .get_envs()
+                .any(|(name, value)| name == "GIT_DIR" && value.is_none())
+        );
     }
 
     #[test]

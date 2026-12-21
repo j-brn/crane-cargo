@@ -1,16 +1,13 @@
 //! Test helpers that create a git repository in a temporary directory.
 
 use std::fs;
-use std::process::Command;
 
 use super::Commit;
 use super::tree::WorkingTree;
 
 pub(super) fn git(tree: &WorkingTree, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(tree.root())
-        .args(args)
+    let status = tree
+        .command(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .status()
@@ -62,10 +59,8 @@ pub(super) fn tracked_file() -> (tempfile::TempDir, WorkingTree) {
 
 /// The output of `git count-objects -v`.
 pub(super) fn object_count(tree: &WorkingTree) -> Vec<u8> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(tree.root())
-        .args(["count-objects", "-v"])
+    let output = tree
+        .command(["count-objects", "-v"])
         .output()
         .expect("start git");
 

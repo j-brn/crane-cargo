@@ -13,6 +13,10 @@ use crate::process;
 // git's exit code for a fatal error, which covers both no work tree and one
 // git refuses, such as a repository of another owner.
 const GIT_FATAL: i32 = 128;
+// Nix finds the repository from the working directory and ignores these. A
+// hook in a linked worktree exports `GIT_DIR` alone, so git would take the
+// working directory for the top level, even in a subdirectory.
+const REPOSITORY_VARIABLES: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
 const BUILD_FILES: [&str; 5] = [
     "Cargo.toml",
     "Cargo.lock",
@@ -110,7 +114,12 @@ impl WorkingTree {
     ///
     /// Fails when git cannot start or fails for another reason.
     pub(crate) fn open() -> Result<Option<Self>> {
-        let output = process::output(Command::new("git").args(["rev-parse", "--show-toplevel"]))?;
+        Self::open_from(Command::new("git"))
+    }
+
+    pub(super) fn open_from(mut git: Command) -> Result<Option<Self>> {
+        let output =
+            process::output(without_repository(&mut git).args(["rev-parse", "--show-toplevel"]))?;
 
         match output.status.code() {
             Some(0) => Ok(Some(Self {
@@ -137,7 +146,10 @@ impl WorkingTree {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new("git");
-        command.arg("-C").arg(&self.root).args(args);
+        without_repository(&mut command)
+            .arg("-C")
+            .arg(&self.root)
+            .args(args);
         command
     }
 
@@ -296,6 +308,14 @@ pub(crate) fn seen_by_build(paths: &[PathBuf], entries: &[PathBuf]) -> Vec<PathB
         })
         .cloned()
         .collect()
+}
+
+fn without_repository(command: &mut Command) -> &mut Command {
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+
+    command
 }
 
 pub(super) fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
