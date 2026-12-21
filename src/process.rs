@@ -57,6 +57,19 @@ pub(crate) fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim().to_owned()
 }
 
+/// Text with its control characters escaped, safe to print to a terminal.
+pub(crate) fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn finish(output: Output, command: &Command) -> Result<Vec<u8>> {
     if !output.status.success() {
         let message = text(&output.stderr);
@@ -81,9 +94,15 @@ mod tests {
     use std::env;
     use std::process::Command;
 
-    use super::{replace, stdout, text};
+    use super::{printable, replace, stdout, text};
 
     const REPLACED_CHILD: &str = "CRANE_CARGO_TEST_REPLACED_CHILD";
+
+    #[test]
+    fn control_characters_are_escaped() {
+        assert_eq!(printable("a\u{1b}[31m\nb\tc"), "a\\u{1b}[31m\\nb\\tc");
+        assert_eq!(printable("plain é"), "plain é");
+    }
 
     #[test]
     fn text_is_trimmed() {

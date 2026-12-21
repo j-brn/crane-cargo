@@ -6,19 +6,17 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 
-use crate::after_run::AfterRun;
+use crate::after_run::{self, AfterRun};
 use crate::base_choice::{self, Chosen};
 use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
-use crate::install::{self, Installed};
-use crate::nix::{self, Derivation, Evaluation, Mode, Offer, OutLink, Plan};
-use crate::process;
+use crate::nix::{self, Evaluation, Offer, Plan};
+use crate::process::{self, printable};
 use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::recorded_plan::{Key, Live, RecordedPlans};
 use crate::request::{Base, Request, Subcommand};
-use crate::run_lock;
 use crate::working_tree::{self, FlakeDir, WorkingTree};
 use crate::workspace::{Binary, Workspace};
 
@@ -121,18 +119,6 @@ fn changed_revision(base: &BaseFlag<Base>) -> &str {
         BaseFlag::Revision(base) => base.revision.as_str(),
         BaseFlag::Automatic | BaseFlag::None => "HEAD",
     }
-}
-
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 impl Call {
@@ -330,12 +316,20 @@ impl Call {
             |base| self.evaluate(request, base),
         )?;
         let plan = &chosen.plan;
+        let target = &self.workspace.target_directory;
         let program = match AfterRun::of(self.subcommand) {
-            AfterRun::CachedPass => self.run_cached(plan).map(|()| None),
-            AfterRun::Binaries => self.print_installed_binaries(plan).map(|()| None),
-            AfterRun::Program => self.program(plan).map(Some),
+            AfterRun::CachedPass => after_run::run_cached(self.own.rerun, plan).map(|()| None),
+            AfterRun::Binaries => after_run::print_installed_binaries(target, plan).map(|()| None),
+            AfterRun::Program => {
+                let binary = self
+                    .binary
+                    .as_ref()
+                    .expect("Call::open chooses the binary of every run call");
+
+                after_run::program(target, binary, &self.parsed.program_args, plan).map(Some)
+            }
             AfterRun::Directory { from, to, print } => {
-                self.install_directory(plan, from, to, print).map(|()| None)
+                after_run::install_directory(target, plan, from, to, print).map(|()| None)
             }
         }?;
 
@@ -343,116 +337,14 @@ impl Call {
 
         Ok(program)
     }
-
-    fn run_cached(&self, plan: &Plan) -> Result<()> {
-        let rerun = self.own.rerun;
-
-        if !rerun && plan.runs.iter().all(Derivation::outputs_valid) {
-            println!("cached pass");
-
-            return Ok(());
-        }
-
-        // Testing again under the lock lets a call that waited for another call
-        // of the same run report its output instead of building it without a log.
-        let _locks = run_lock::lock(&plan.runs)?;
-        let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
-            .runs
-            .iter()
-            .cloned()
-            .partition(Derivation::outputs_valid);
-
-        if missing.is_empty() && !rerun {
-            println!("cached pass");
-
-            return Ok(());
-        }
-
-        if rerun && !valid.is_empty() {
-            nix::build(&valid, Mode::Rebuild, &OutLink::None)?;
-        }
-        if !missing.is_empty() {
-            nix::build(&missing, Mode::Build, &OutLink::None)?;
-        }
-
-        Ok(())
-    }
-
-    fn install_binaries(&self, plan: &Plan) -> Result<Vec<Installed>> {
-        let target = &self.workspace.target_directory;
-        let mut installed = Vec::new();
-
-        for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
-            installed.extend(install::binaries(&output, &plan.profile_dir, target)?);
-        }
-
-        Ok(installed)
-    }
-
-    fn print_installed_binaries(&self, plan: &Plan) -> Result<()> {
-        for installed in self.install_binaries(plan)? {
-            println!(
-                "installed {}",
-                printable(&installed.path.display().to_string())
-            );
-        }
-
-        Ok(())
-    }
-
-    fn program(&self, plan: &Plan) -> Result<Command> {
-        let binary = self
-            .binary
-            .as_ref()
-            .expect("Call::open chooses the binary of every run call");
-        let installed = self.install_binaries(plan)?;
-        let mut program = Command::new(install::binary(&installed, &binary.name)?);
-
-        program
-            .args(&self.parsed.program_args)
-            .envs(binary.environment(&real_cargo::path()?));
-
-        Ok(program)
-    }
-
-    fn install_directory(
-        &self,
-        plan: &Plan,
-        from: Option<&str>,
-        to: &str,
-        print: Option<&str>,
-    ) -> Result<()> {
-        let target = &self.workspace.target_directory;
-        let outputs = nix::build(&plan.runs, Mode::Build, &OutLink::None)?;
-        let [output] = outputs.as_slice() else {
-            bail!("the plan has {} runs, expected one", outputs.len());
-        };
-        let installed = install::directory(output, from, to, target)?;
-
-        println!("installed {}", printable(&installed.display().to_string()));
-
-        if let Some(file) = print {
-            for line in install::read(&installed, file)?.lines() {
-                println!("{}", printable(line));
-            }
-        }
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_revision, printable};
+    use super::changed_revision;
     use crate::cli::BaseFlag;
     use crate::request::Base;
     use crate::working_tree::Commit;
-
-    #[test]
-    fn control_characters_are_escaped() {
-        assert_eq!(printable("a\u{1b}[31m\nb\tc"), "a\\u{1b}[31m\\nb\\tc");
-        assert_eq!(printable("plain é"), "plain é");
-    }
 
     #[test]
     fn changed_sees_only_an_explicit_revision() {
