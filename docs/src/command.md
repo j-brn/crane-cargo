@@ -1,14 +1,14 @@
 # The command
 
 ```
-crane-cargo test      [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [cargo nextest args]
-crane-cargo clippy    [--base <rev>|none] [--rerun] [--add-untracked] [cargo clippy args]
-crane-cargo build     [--base <rev>|none] [--add-untracked] [cargo build args]
-crane-cargo run       [--base <rev>|none] [--add-untracked] [cargo run args] [-- program args]
-crane-cargo check     [--rerun] [--add-untracked] [cargo check args]
-crane-cargo doc       [--add-untracked] [cargo doc args]
-crane-cargo llvm-cov  [--add-untracked] [nextest] [cargo llvm-cov args]
-crane-cargo tarpaulin [--add-untracked] [cargo tarpaulin args]
+crane-cargo test      [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [--evaluate] [cargo nextest args]
+crane-cargo clippy    [--base <rev>|none] [--rerun] [--add-untracked] [--evaluate] [cargo clippy args]
+crane-cargo build     [--base <rev>|none] [--add-untracked] [--evaluate] [cargo build args]
+crane-cargo run       [--base <rev>|none] [--add-untracked] [--evaluate] [cargo run args] [-- program args]
+crane-cargo check     [--rerun] [--add-untracked] [--evaluate] [cargo check args]
+crane-cargo doc       [--add-untracked] [--evaluate] [cargo doc args]
+crane-cargo llvm-cov  [--add-untracked] [--evaluate] [nextest] [cargo llvm-cov args]
+crane-cargo tarpaulin [--add-untracked] [--evaluate] [cargo tarpaulin args]
 ```
 
 `crane-cargo <subcommand> --help` lists the flags.
@@ -23,8 +23,23 @@ They go before the first cargo argument.
 | `--changed` | Test only the members changed since the `--base` revision, or since `HEAD`, and the members that depend on them. In a member directory, test that member only, and only when it changed or depends on a changed member. |
 | `--rerun` | Run again although the result is cached. |
 | `--add-untracked` | Run `git add -N` on untracked files the build may read. Without it the command refuses and lists them. |
+| `--evaluate` | Evaluate the plan again instead of reusing a recorded one. See [Reusing the plan](#reusing-the-plan). |
 
-Everything else goes to cargo and replaces the check's default arguments. `test` handles the selection itself, as the next section says. `--release` and `--profile <name>` choose the profile.
+Everything else goes to cargo and replaces the check's default arguments. `test` handles the selection itself, as [Selection under `test`](#selection-under-test) says. `--release` and `--profile <name>` choose the profile.
+
+## Reusing the plan
+
+A call records the plan it evaluates. A later call reuses it and skips the evaluation when the commit, the content of the tracked files, the flake directory, the subcommand with its arguments and base, and the Nix configuration are the same, and the plan's derivations are still in the store. Builds and the refusal on untracked files run on every call.
+
+Otherwise the plan is evaluated again: after a commit, after an edit to a tracked file, and when the Nix configuration changes, for example through `NIX_REMOTE`, `NIX_CONFIG`, `SSL_CERT_FILE` or `NIX_PATH`. It is evaluated on every call, and not recorded, when `flake.lock` is not tracked, when an input is a dirty local git repository, when the root has a `.gitmodules` file, when the repository has no commit, and inside the hooks of `git commit -a` and `git commit <path>`.
+
+The recorded plans are in `.git/crane-cargo/plans.json`. Each worktree has its own. `--evaluate` evaluates again and records the new plan.
+
+In these cases git does not see a change, so the plan is reused and the build uses the earlier source until `--evaluate` replaces it:
+
+- Git compares files after their clean filter (`autocrlf`, `ident`, Git LFS or a custom one), so two files that are equal after the filter count as the same. The filter runs on changed files on each call.
+- Git hides edits to files marked assume-unchanged or skip-worktree, to files outside a sparse checkout, and to file modes under `core.fileMode=false`.
+- With `core.trustctime=false` or `core.checkStat=minimal`, an edit that keeps the size and restores the modification time is not seen.
 
 ## Selection under `test`
 
