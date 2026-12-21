@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::nix::{self, Derivation, Evaluation, Plan};
+use crate::derivation::Derivation;
+use crate::nix::{self, Evaluation, Plan};
 use crate::record_file;
 use crate::working_tree::{Content, FlakeDir, WorkingTree};
 
@@ -253,7 +254,8 @@ mod tests {
     use serde_json::json;
 
     use super::{Checks, Entry, Key, LIMIT, PlanRecord, RecordedPlans, digest, recordable};
-    use crate::nix::{Derivation, Plan};
+    use crate::derivation::Derivation;
+    use crate::nix::Plan;
     use crate::record_file;
     use crate::working_tree::Content;
 

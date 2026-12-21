@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::nix::Derivation;
+use crate::derivation::Derivation;
 use crate::record_file;
 use crate::request::Subcommand;
 use crate::working_tree::{Commit, WorkingTree};
@@ -157,7 +157,7 @@ mod tests {
     use std::fs;
 
     use super::{BaseFiles, BaseKind, BaseRecord};
-    use crate::nix::Derivation;
+    use crate::derivation::Derivation;
     use crate::request::Subcommand;
     use crate::working_tree::Commit;
 

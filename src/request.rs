@@ -2,6 +2,7 @@
 
 use serde::{Serialize, Serializer};
 
+use crate::derivation::Derivation;
 use crate::working_tree::Commit;
 
 /// The cargo action a call asks for.
@@ -59,7 +60,7 @@ impl Serialize for Subcommand {
 pub(crate) struct Base {
     pub(crate) flake: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) proposed: Option<String>,
+    pub(crate) proposed: Option<Derivation>,
     #[serde(skip)]
     pub(crate) revision: Commit,
 }

@@ -9,11 +9,10 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::derivation::Derivation;
 use crate::process;
 use crate::request::{self, Request};
 
-const STORE_DIR: &str = "/nix/store/";
-const STORE_HASH_LEN: usize = 32;
 const CRANE_CARGO: &str = "lib.crane-cargo";
 const REASON_LIMIT: usize = 200;
 
@@ -41,25 +40,9 @@ fn remember_valid(
     valid
 }
 
-/// A store derivation path: `/nix/store/<hash>-<name>.drv`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct Derivation(String);
-
-#[cfg(test)]
-impl Derivation {
-    /// A derivation named `name` whose hash repeats `digit`.
-    pub(crate) fn repeating(digit: char, name: &str) -> Self {
-        Self(format!(
-            "{STORE_DIR}{}-{name}.drv",
-            digit.to_string().repeat(STORE_HASH_LEN)
-        ))
-    }
-}
-
 impl Derivation {
     fn installable(&self) -> String {
-        format!("{}^*", self.0)
+        format!("{}^*", self.as_str())
     }
 
     /// Whether every output of the derivation is in the store. A valid
@@ -83,57 +66,9 @@ impl Derivation {
             .is_ok_and(|status| status.success())
     }
 
-    /// The derivation path as text.
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
     /// Whether the derivation file is in the store.
     pub(crate) fn exists(&self) -> bool {
-        Path::new(&self.0).is_file()
-    }
-
-    /// The path without the store directory: `<hash>-<name>.drv`.
-    pub(crate) fn file_name(&self) -> &str {
-        self.0
-            .strip_prefix(STORE_DIR)
-            .expect("a derivation path starts with the store directory")
-    }
-
-    /// The name of the derivation, without hash and `.drv`.
-    pub(crate) fn name(&self) -> &str {
-        self.file_name()
-            .get(STORE_HASH_LEN + 1..)
-            .and_then(|rest| rest.strip_suffix(".drv"))
-            .expect("a derivation path ends in -<name>.drv")
-    }
-}
-
-impl TryFrom<String> for Derivation {
-    type Error = anyhow::Error;
-
-    /// Accepts `text` only when it is `/nix/store/<32 lowercase letters or digits>-<name>.drv`.
-    fn try_from(text: String) -> Result<Self> {
-        let valid = text
-            .strip_prefix(STORE_DIR)
-            .and_then(|rest| rest.split_at_checked(STORE_HASH_LEN))
-            .and_then(|(hash, name)| {
-                let name = name.strip_prefix('-')?.strip_suffix(".drv")?;
-
-                Some(
-                    hash.chars()
-                        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
-                        && !name.is_empty()
-                        && !name.contains('/'),
-                )
-            })
-            .unwrap_or(false);
-
-        if !valid {
-            bail!("not a derivation path: {text:?}");
-        }
-
-        Ok(Self(text))
+        Path::new(self.as_str()).is_file()
     }
 }
 
@@ -460,9 +395,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Derivation, Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression,
-        escape_string, flake_reference, remember_valid, request_expression, system_in, unevaluated,
+        Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
+        flake_reference, remember_valid, request_expression, system_in, unevaluated,
     };
+    use crate::derivation::Derivation;
     use crate::request::{Base, Request, Subcommand};
     use crate::working_tree::Commit;
 
@@ -482,7 +418,7 @@ mod tests {
     fn a_proposal_reaches_the_expression_but_not_the_key() {
         let plain = request(Vec::new());
         let mut proposing = plain.clone();
-        let derivation = Derivation::repeating('b', "x").as_str().to_owned();
+        let derivation = Derivation::repeating('b', "x");
 
         if let Some(base) = &mut proposing.base {
             base.proposed = Some(derivation.clone());
@@ -495,7 +431,7 @@ mod tests {
         );
 
         assert_eq!(json(&plain)["base"].get("proposed"), None);
-        assert_eq!(json(&proposing)["base"]["proposed"], derivation);
+        assert_eq!(json(&proposing)["base"]["proposed"], derivation.as_str());
         assert_ne!(plain_evaluation.expression, proposing_evaluation.expression);
         assert_eq!(
             plain_evaluation.key_expression,
@@ -587,21 +523,6 @@ mod tests {
             Derivation::repeating('a', "a").installable(),
             format!("/nix/store/{}-a.drv^*", "a".repeat(32))
         );
-    }
-
-    #[test]
-    fn derivation_paths_are_checked_strictly() {
-        let hash = "a".repeat(32);
-        let accepts = |text: &str| Derivation::try_from(text.to_owned()).is_ok();
-
-        assert!(accepts(&format!("/nix/store/{hash}-x.drv")));
-        assert!(!accepts(&format!("/nix/store/{hash}-x")));
-        assert!(!accepts(&format!("/nix/store/{hash}-.drv")));
-        assert!(!accepts(&format!("/nix/store/{hash}-a/b.drv")));
-        assert!(!accepts(&format!("/nix/store/{}-x.drv", "A".repeat(32))));
-        assert!(!accepts(&format!("/nix/store/{}-x.drv", "a".repeat(31))));
-        assert!(!accepts(&format!("/tmp/{hash}-x.drv")));
-        assert!(!accepts("é"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod base_choice;
 mod call;
 mod cargo_args;
 mod cli;
+mod derivation;
 mod filter;
 mod guard;
 mod install;
@@ -17,6 +18,7 @@ mod recorded_base;
 mod recorded_plan;
 mod request;
 mod run_lock;
+mod terminal;
 mod working_tree;
 mod workspace;
 

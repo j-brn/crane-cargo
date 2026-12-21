@@ -6,7 +6,8 @@ use std::{fs, io, slice};
 
 use anyhow::{Error, Result};
 
-use crate::nix::{self, Derivation, Mode, OutLink, Plan};
+use crate::derivation::Derivation;
+use crate::nix::{self, Mode, OutLink, Plan};
 use crate::recorded_base::{BaseFiles, BaseRecord};
 use crate::request::{Base, Subcommand};
 use crate::working_tree::{Commit, WorkingTree};
@@ -271,7 +272,7 @@ fn proposal<'a>(
 
 fn with_proposal(base: Base, proposal: Option<&Derivation>) -> Base {
     Base {
-        proposed: proposal.map(|derivation| derivation.as_str().to_owned()),
+        proposed: proposal.cloned(),
         ..base
     }
 }
@@ -438,7 +439,7 @@ mod tests {
     use serde_json::json;
 
     use super::{candidates, proposal};
-    use crate::nix::Derivation;
+    use crate::derivation::Derivation;
     use crate::recorded_base::BaseRecord;
     use crate::working_tree::Commit;
 

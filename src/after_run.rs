@@ -5,12 +5,13 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 
+use crate::derivation::Derivation;
 use crate::install::{self, Installed};
-use crate::nix::{self, Derivation, Mode, OutLink, Plan};
-use crate::process::printable;
+use crate::nix::{self, Mode, OutLink, Plan};
 use crate::real_cargo;
 use crate::request::Subcommand;
 use crate::run_lock;
+use crate::terminal::printable;
 use crate::workspace::Binary;
 
 const DOC_DIR: &str = "doc";

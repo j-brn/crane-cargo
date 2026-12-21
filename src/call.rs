@@ -12,11 +12,12 @@ use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
 use crate::nix::{self, Evaluation, Offer, Plan};
-use crate::process::{self, printable};
+use crate::process;
 use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::recorded_plan::{Key, Live, RecordedPlans};
 use crate::request::{Base, Request, Subcommand};
+use crate::terminal::printable;
 use crate::working_tree::{self, FlakeDir, WorkingTree};
 use crate::workspace::{Binary, Workspace};
 

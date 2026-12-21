@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::nix::Derivation;
+use crate::derivation::Derivation;
 
 impl Derivation {
     fn lock_file(&self, directories: &[PathBuf]) -> Result<File> {
@@ -119,7 +119,7 @@ mod tests {
     use std::slice;
 
     use super::lock_in;
-    use crate::nix::Derivation;
+    use crate::derivation::Derivation;
 
     #[test]
     fn a_held_lock_blocks_a_second_one_until_it_is_dropped() {
