@@ -1,5 +1,7 @@
 //! Everything `crane-cargo` asks of the `nix` command, and the Nix text it writes.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,6 +16,30 @@ const STORE_DIR: &str = "/nix/store/";
 const STORE_HASH_LEN: usize = 32;
 const CRANE_CARGO: &str = "lib.crane-cargo";
 const REASON_LIMIT: usize = 200;
+
+thread_local! {
+    static VALID: RefCell<BTreeSet<Derivation>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+// Only a valid answer is kept: a derivation that is not built yet may be
+// built later in the call.
+fn remember_valid(
+    known: &mut BTreeSet<Derivation>,
+    derivation: &Derivation,
+    ask: impl FnOnce() -> bool,
+) -> bool {
+    if known.contains(derivation) {
+        return true;
+    }
+
+    let valid = ask();
+
+    if valid {
+        known.insert(derivation.clone());
+    }
+
+    valid
+}
 
 /// A store derivation path: `/nix/store/<hash>-<name>.drv`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,10 +62,19 @@ impl Derivation {
         format!("{}^*", self.0)
     }
 
-    /// Whether every output of the derivation is in the store.
+    /// Whether every output of the derivation is in the store. A valid
+    /// answer is remembered for the rest of the call.
     pub(crate) fn outputs_valid(&self) -> bool {
+        VALID.with_borrow_mut(|known| remember_valid(known, self, || self.outputs_valid_now()))
+    }
+
+    /// Whether every output of the derivation is in the store, asked of `nix`
+    /// every time, without the remembered answers.
+    pub(crate) fn outputs_valid_now(&self) -> bool {
+        // Without substituters `nix` answers from the local store alone; with them
+        // it asks every binary cache about an output that is not built.
         Command::new("nix")
-            .arg("path-info")
+            .args(["path-info", "--option", "substituters", ""])
             .arg(self.installable())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -418,13 +453,15 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     use serde_json::json;
 
     use super::{
         Derivation, Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression,
-        escape_string, flake_reference, request_expression, system_in, unevaluated,
+        escape_string, flake_reference, remember_valid, request_expression, system_in, unevaluated,
     };
     use crate::request::{Base, Request, Subcommand};
     use crate::working_tree::Commit;
@@ -676,5 +713,38 @@ mod tests {
             );
             assert!(message.contains(value), "{value}: {message}");
         }
+    }
+
+    #[test]
+    fn a_valid_answer_is_asked_once() {
+        let derivation = Derivation::repeating('a', "x");
+        let mut known = BTreeSet::new();
+        let asked = Cell::new(0);
+        let ask = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+
+        assert!(remember_valid(&mut known, &derivation, ask));
+        assert!(remember_valid(&mut known, &derivation, ask));
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_not_valid_answer_is_asked_again_and_a_later_valid_one_is_kept() {
+        let derivation = Derivation::repeating('a', "x");
+        let mut known = BTreeSet::new();
+        let asked = Cell::new(0);
+        let answers = [false, false, true];
+        let ask = || {
+            asked.set(asked.get() + 1);
+            answers[asked.get() - 1]
+        };
+
+        assert!(!remember_valid(&mut known, &derivation, ask));
+        assert!(!remember_valid(&mut known, &derivation, ask));
+        assert!(remember_valid(&mut known, &derivation, ask));
+        assert!(remember_valid(&mut known, &derivation, ask));
+        assert_eq!(asked.get(), 3);
     }
 }

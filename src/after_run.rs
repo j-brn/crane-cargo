@@ -89,12 +89,14 @@ pub(crate) fn run_cached(rerun: bool, plan: &Plan) -> Result<()> {
 
     // Testing again under the lock lets a call that waited for another call
     // of the same run report its output instead of building it without a log.
+    // The answer must be current: `nix build --rebuild` fails on an output the
+    // store has collected.
     let _locks = run_lock::lock(&plan.runs)?;
     let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
         .runs
         .iter()
         .cloned()
-        .partition(Derivation::outputs_valid);
+        .partition(Derivation::outputs_valid_now);
 
     if missing.is_empty() && !rerun {
         println!("cached pass");
