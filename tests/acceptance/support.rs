@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use tempfile::TempDir;
 
 const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
@@ -20,6 +21,16 @@ const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
 const NO_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_SYSTEM", "/dev/null"),
+];
+// Inherited from a runner inside a git hook, these would point git at the
+// developer's repository instead of the fixture.
+const REPOSITORY_VARIABLES: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
 pub(crate) struct Repo {
@@ -116,6 +127,14 @@ impl Outcome {
     pub(crate) fn assert_automatic_base(&self, revision: &str) -> &Self {
         self.assert_contains(&format!("the workspace base at {}", short(revision)))
     }
+
+    /// The number of notes about the workspace base.
+    pub(crate) fn base_notes(&self) -> usize {
+        self.all()
+            .lines()
+            .filter(|line| line.starts_with("note:") && line.contains("workspace base"))
+            .count()
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -169,12 +188,26 @@ pub(crate) fn record_file(repo: &Repo, name: &str) -> PathBuf {
     base_link(repo, &format!("{name}.json"))
 }
 
+/// The record file `name` of the repository, read as JSON.
+pub(crate) fn record_json(repo: &Repo, name: &str) -> Value {
+    let file = record_file(repo, name);
+    let text = fs::read_to_string(&file)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
+
+    serde_json::from_str(&text).expect("the record is JSON")
+}
+
+/// The file that holds the recorded plans of the repository.
+pub(crate) fn plans_file(repo: &Repo) -> PathBuf {
+    record_file(repo, "plans")
+}
+
 pub(crate) fn short(revision: &str) -> &str {
     &revision[..7]
 }
 
 pub(crate) fn tool(directory: &Path, program: &str, args: &[&str]) -> String {
-    let output = Command::new(program)
+    let output = without_repository(&mut Command::new(program))
         .args(args)
         .current_dir(directory)
         .envs(NO_GIT_CONFIG)
@@ -210,7 +243,7 @@ pub(crate) fn call_in(directory: &Path, args: &[&str]) -> Outcome {
 /// Runs `command` with `args` in `directory` and without the user's git
 /// configuration.
 pub(crate) fn run_in(directory: &Path, command: &mut Command, args: &[&str]) -> Outcome {
-    let output = command
+    let output = without_repository(command)
         .args(args)
         .current_dir(directory)
         .envs(NO_GIT_CONFIG)
@@ -218,6 +251,18 @@ pub(crate) fn run_in(directory: &Path, command: &mut Command, args: &[&str]) -> 
         .unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
 
     Outcome::new(&output)
+}
+
+/// Removes the inherited variables that select a git repository, except those
+/// `command` sets itself.
+fn without_repository(command: &mut Command) -> &mut Command {
+    for name in REPOSITORY_VARIABLES {
+        if command.get_envs().all(|(set, _)| set != name) {
+            command.env_remove(name);
+        }
+    }
+
+    command
 }
 
 /// The real cargo the dev shell names in `CRANE_CARGO_REAL_CARGO`.
@@ -312,6 +357,59 @@ impl Repo {
         repo
     }
 
+    /// A locked fixture whose `flake.lock` is untracked and ignored.
+    pub(crate) fn with_ignored_lock() -> Self {
+        let repo = Self::new();
+
+        git(repo.root(), &["rm", "--cached", "--quiet", "flake.lock"]);
+        fs::write(repo.root().join(".gitignore"), "flake.lock\n").expect("write .gitignore");
+        git(repo.root(), &["add", ".gitignore"]);
+        git(
+            repo.root(),
+            &["commit", "--quiet", "--message", "ignore the lock file"],
+        );
+
+        repo
+    }
+
+    /// A locked fixture whose flake has a `git+file:` input in a repository
+    /// with an uncommitted edit, which Nix does not lock. The input
+    /// repository lasts as long as the returned directory.
+    pub(crate) fn with_dirty_input() -> (Self, TempDir) {
+        let input = tempfile::tempdir().expect("temporary directory");
+        let data = input.path().join("data");
+
+        fs::write(&data, "committed\n").expect("write file");
+        git(input.path(), &["init", "--quiet"]);
+        git(input.path(), &["add", "data"]);
+        git(input.path(), &["commit", "--quiet", "--message", "input"]);
+        fs::write(&data, "edited\n").expect("write file");
+
+        let repo = Self::new();
+        let flake = repo.root().join("flake.nix");
+        let text = fs::read_to_string(&flake).expect("read flake");
+        let replaced = text.replacen(
+            "  inputs = {\n",
+            &format!(
+                concat!(
+                    "  inputs = {{\n",
+                    "    dirty = {{\n",
+                    "      url = \"git+file://{}\";\n",
+                    "      flake = false;\n",
+                    "    }};\n",
+                ),
+                input.path().display()
+            ),
+            1,
+        );
+
+        assert_ne!(replaced, text, "the fixture flake has no inputs block");
+        fs::write(&flake, replaced).expect("write flake");
+        repo.commit_all("dirty input");
+
+        (repo, input)
+    }
+
     pub(crate) fn lock(&self) {
         tool(self.dir.path(), "nix", &["flake", "lock"]);
         git(self.dir.path(), &["add", "flake.lock"]);
@@ -335,6 +433,15 @@ impl Repo {
 
     pub(crate) fn call(&self, args: &[&str]) -> Outcome {
         call_in(&self.workspace(), args)
+    }
+
+    /// Calls crane-cargo in the workspace with `GIT_INDEX_FILE` set to `index`.
+    pub(crate) fn call_with_index(&self, index: &Path, args: &[&str]) -> Outcome {
+        run_in(
+            &self.workspace(),
+            Command::new(BINARY).env("GIT_INDEX_FILE", index),
+            args,
+        )
     }
 
     pub(crate) fn append(&self, relative: &str, text: &str) {

@@ -49,9 +49,10 @@ pub(crate) struct OwnFlags<R = String> {
     pub(crate) changed: bool,
     pub(crate) rerun: bool,
     pub(crate) add_untracked: bool,
+    pub(crate) evaluate: bool,
 }
 
-/// The flag every call subcommand takes and the arguments for cargo. A
+/// The flags every call subcommand takes and the arguments for cargo. A
 /// positional with `allow_hyphen_values` takes precedence over the flags after
 /// it, so an own flag behind the first cargo argument lands in `args` and
 /// `cargo_args` rejects it. Clap consumes a first `--`, so what follows the
@@ -61,6 +62,9 @@ pub(crate) struct CallArgs {
     /// Run git add -N on untracked source files instead of refusing
     #[arg(long, overrides_with = "add_untracked")]
     add_untracked: bool,
+    /// Evaluate the plan again instead of reusing a recorded one
+    #[arg(long, overrides_with = "evaluate")]
+    evaluate: bool,
     /// Arguments for cargo; the options must come before the first one.
     #[arg(allow_hyphen_values = true, value_name = "ARGS")]
     args: Vec<String>,
@@ -74,6 +78,7 @@ impl CallArgs {
         let separator = (!self.rest.is_empty()).then(|| "--".to_owned());
         let own = OwnFlags {
             add_untracked: self.add_untracked,
+            evaluate: self.evaluate,
             ..OwnFlags::default()
         };
         let tail = self.args.into_iter().chain(separator).chain(self.rest);
@@ -394,6 +399,7 @@ mod tests {
             "--changed",
             "--rerun",
             "--add-untracked",
+            "--evaluate",
             "-p",
             "x",
         ]);
@@ -406,6 +412,7 @@ mod tests {
                 changed: true,
                 rerun: true,
                 add_untracked: true,
+                evaluate: true,
             }
         );
         assert_eq!(tail, ["-p", "x"]);
@@ -477,22 +484,43 @@ mod tests {
         for (subcommand, flags) in [
             (
                 Subcommand::Test,
-                &["--base", "--changed", "--rerun", "--add-untracked"][..],
+                &[
+                    "--base",
+                    "--changed",
+                    "--rerun",
+                    "--add-untracked",
+                    "--evaluate",
+                ][..],
             ),
-            (Subcommand::Build, &["--base", "--add-untracked"]),
-            (Subcommand::Run, &["--base", "--add-untracked"]),
+            (
+                Subcommand::Build,
+                &["--base", "--add-untracked", "--evaluate"],
+            ),
+            (
+                Subcommand::Run,
+                &["--base", "--add-untracked", "--evaluate"],
+            ),
             (
                 Subcommand::Clippy,
-                &["--base", "--rerun", "--add-untracked"],
+                &["--base", "--rerun", "--add-untracked", "--evaluate"],
             ),
-            (Subcommand::Check, &["--rerun", "--add-untracked"]),
-            (Subcommand::Doc, &["--add-untracked"]),
-            (Subcommand::LlvmCov, &["--add-untracked"]),
-            (Subcommand::Tarpaulin, &["--add-untracked"]),
+            (
+                Subcommand::Check,
+                &["--rerun", "--add-untracked", "--evaluate"],
+            ),
+            (Subcommand::Doc, &["--add-untracked", "--evaluate"]),
+            (Subcommand::LlvmCov, &["--add-untracked", "--evaluate"]),
+            (Subcommand::Tarpaulin, &["--add-untracked", "--evaluate"]),
         ] {
             let help = error(&["crane-cargo", subcommand.name(), "--help"]);
 
-            for flag in ["--base", "--changed", "--rerun", "--add-untracked"] {
+            for flag in [
+                "--base",
+                "--changed",
+                "--rerun",
+                "--add-untracked",
+                "--evaluate",
+            ] {
                 let takes = flags.contains(&flag);
 
                 assert_eq!(help.contains(flag), takes, "{subcommand:?} {flag}");
@@ -506,6 +534,30 @@ mod tests {
 
         assert_eq!(own_flag(Subcommand::Test, "--release"), None);
         assert_eq!(own_flag(Subcommand::Test, "-p"), None);
+    }
+
+    #[test]
+    fn evaluate_parses_on_every_call_subcommand_and_rerun_leaves_it_off() {
+        for name in [
+            "test",
+            "build",
+            "run",
+            "clippy",
+            "check",
+            "doc",
+            "llvm-cov",
+            "tarpaulin",
+        ] {
+            assert!(
+                split(&["crane-cargo", name, "--evaluate"]).1.evaluate,
+                "{name}"
+            );
+            assert!(!split(&["crane-cargo", name]).1.evaluate, "{name}");
+        }
+
+        let (_, own, _) = split(&["crane-cargo", "test", "--rerun"]);
+
+        assert!(own.rerun && !own.evaluate);
     }
 
     #[test]

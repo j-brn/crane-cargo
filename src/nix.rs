@@ -49,7 +49,6 @@ impl Derivation {
     }
 
     /// Whether the derivation file is in the store.
-    #[expect(dead_code)]
     pub(crate) fn exists(&self) -> bool {
         Path::new(&self.0).is_file()
     }
@@ -160,17 +159,7 @@ impl Evaluation {
 }
 
 impl Plan {
-    /// Evaluates the plan of `request` for `system`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when `nix eval` fails or its answer is not a valid plan.
-    pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Self> {
-        Evaluation::new(system, request).run()
-    }
-
     /// The derivations the plan names.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn derivations(&self) -> impl Iterator<Item = &Derivation> {
         self.runs
             .iter()
@@ -233,24 +222,20 @@ pub(crate) fn flake_reference(url: &str, revision: &str) -> String {
     format!("{url}{separator}rev={revision}")
 }
 
-/// The system the plan is evaluated for.
-pub(crate) fn system() -> Result<String> {
-    let output = process::stdout(Command::new("nix").args(["config", "show", "system"]))?;
-
-    Ok(process::text(&output))
-}
-
 /// The text `nix config show` prints.
-#[expect(dead_code)]
 pub(crate) fn config() -> Result<String> {
     let output = process::stdout(Command::new("nix").args(["config", "show"]))?;
 
     Ok(process::text(&output))
 }
 
-// The line `system = <value>` of `nix config show`.
-#[cfg_attr(not(test), expect(dead_code))]
-fn system_in(config: &str) -> Result<String> {
+/// The system the plan is evaluated for: the value of the line `system = <value>`
+/// in `config`, the text `nix config show` prints.
+///
+/// # Errors
+///
+/// Fails when `config` has no such line.
+pub(crate) fn system_in(config: &str) -> Result<String> {
     config
         .lines()
         .find_map(|line| line.strip_prefix("system = "))
@@ -265,7 +250,6 @@ fn system_in(config: &str) -> Result<String> {
 /// # Errors
 ///
 /// Fails when nix fails, its answer is not JSON or it names no lock nodes.
-#[expect(dead_code)]
 pub(crate) fn has_unlocked_input(dir: &Path) -> Result<bool> {
     let metadata = flake_metadata(Command::new("nix").current_dir(dir).args([
         "flake",
@@ -277,7 +261,6 @@ pub(crate) fn has_unlocked_input(dir: &Path) -> Result<bool> {
     any_dirty_input(&metadata).context("the flake metadata names no lock nodes")
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 fn any_dirty_input(metadata: &serde_json::Value) -> Option<bool> {
     let nodes = metadata["locks"]["nodes"].as_object()?;
 

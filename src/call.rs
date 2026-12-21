@@ -1,7 +1,7 @@
 //! The sequence of one call: plan, build and what follows the runs.
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Result, bail};
@@ -12,10 +12,11 @@ use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
 use crate::install::{self, Installed};
-use crate::nix::{self, Derivation, Mode, Offer, OutLink, Plan};
+use crate::nix::{self, Derivation, Evaluation, Mode, Offer, OutLink, Plan};
 use crate::process;
 use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
+use crate::recorded_plan::{Key, Live, RecordedPlans};
 use crate::request::{Base, Request, Subcommand};
 use crate::run_lock;
 use crate::working_tree::{self, FlakeDir, WorkingTree};
@@ -29,6 +30,8 @@ struct Call {
     flake_dir: FlakeDir,
     workspace: Workspace,
     system: String,
+    crane_cargo_dir: PathBuf,
+    plans: RecordedPlans,
     binary: Option<Binary>,
 }
 
@@ -72,6 +75,8 @@ struct Project {
     tree: WorkingTree,
     flake_dir: FlakeDir,
     system: String,
+    crane_cargo_dir: PathBuf,
+    plans: RecordedPlans,
 }
 
 fn project() -> Result<Option<Project>> {
@@ -81,14 +86,21 @@ fn project() -> Result<Option<Project>> {
     let Some(flake_dir) = tree.flake_dir(&env::current_dir()?) else {
         return Ok(None);
     };
-    let system = nix::system()?;
+    let config = nix::config()?;
+    let system = nix::system_in(&config)?;
 
     match nix::offer(flake_dir.path(), &system)? {
-        Offer::Offered => Ok(Some(Project {
-            tree,
-            flake_dir,
-            system,
-        })),
+        Offer::Offered => {
+            let crane_cargo_dir = tree.crane_cargo_dir()?;
+
+            Ok(Some(Project {
+                plans: RecordedPlans::new(&crane_cargo_dir, &config),
+                crane_cargo_dir,
+                tree,
+                flake_dir,
+                system,
+            }))
+        }
         Offer::NotOffered => Ok(None),
         Offer::Unevaluated(reason) => {
             eprintln!("warning: running the real cargo: {}", printable(&reason));
@@ -169,12 +181,15 @@ impl Call {
                 changed: own.changed,
                 rerun: own.rerun,
                 add_untracked: own.add_untracked,
+                evaluate: own.evaluate,
             },
             parsed,
             tree: project.tree,
             flake_dir: project.flake_dir,
             workspace,
             system: project.system,
+            crane_cargo_dir: project.crane_cargo_dir,
+            plans: project.plans,
             binary,
         })
     }
@@ -264,18 +279,12 @@ impl Call {
         let Some(kind) = BaseKind::of(self.subcommand) else {
             return base_choice::without(evaluate);
         };
-        let files = || -> Result<BaseFiles> {
-            Ok(BaseFiles::new(
-                &self.tree.crane_cargo_dir()?,
-                kind,
-                &request.profile,
-            ))
-        };
+        let files = BaseFiles::new(&self.crane_cargo_dir, kind, &request.profile);
 
         match &self.own.base {
-            BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files()?, base, evaluate),
+            BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files, base, evaluate),
             BaseFlag::Automatic => {
-                base_choice::automatic(&self.tree, self.flake_dir.files(), files()?, evaluate)
+                base_choice::automatic(&self.tree, self.flake_dir.files(), files, evaluate)
             }
             BaseFlag::None => base_choice::without(evaluate),
         }
@@ -286,7 +295,15 @@ impl Call {
 
         request.base = base.cloned();
 
-        Plan::evaluate(&self.system, &request)
+        let evaluation = Evaluation::new(&self.system, &request);
+        let key = Key::new(&self.flake_dir, &evaluation);
+
+        self.plans.evaluate(
+            &Live::new(&self.tree, &self.flake_dir),
+            &key,
+            self.own.evaluate,
+            || evaluation.run(),
+        )
     }
 
     fn changed_filterset(&self) -> Result<Option<String>> {
@@ -307,7 +324,7 @@ impl Call {
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<Option<Command>> {
         let chosen = chosen.build_artifacts(
-            &self.tree.crane_cargo_dir()?,
+            &self.crane_cargo_dir,
             self.subcommand,
             &self.parsed.profile,
             |base| self.evaluate(request, base),

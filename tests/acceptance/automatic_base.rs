@@ -5,19 +5,11 @@ use std::fs;
 use serde_json::Value;
 
 use crate::support::{
-    Outcome, Repo, TEST_BUILD, base_link, call_in, git, plant_stale_link, record_file, short, tool,
-    unique_stamp,
+    Outcome, Repo, TEST_BUILD, base_link, call_in, git, plant_stale_link, record_file, record_json,
+    short, tool, unique_stamp,
 };
 
 const CLIPPY: &str = "clippy-dev-base";
-
-fn record(repo: &Repo, name: &str) -> Value {
-    let file = record_file(repo, name);
-    let text = fs::read_to_string(&file)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
-
-    serde_json::from_str(&text).expect("the record is JSON")
-}
 
 fn using(revision: &str) -> String {
     format!("using the workspace base at {}", short(revision))
@@ -28,14 +20,6 @@ fn built_a_test_build(outcome: &Outcome) -> bool {
         .all()
         .lines()
         .any(|line| line.contains("building '") && line.contains("-test-build"))
-}
-
-fn base_notes(outcome: &Outcome) -> usize {
-    outcome
-        .all()
-        .lines()
-        .filter(|line| line.starts_with("note:") && line.contains("workspace base"))
-        .count()
 }
 
 #[test]
@@ -59,7 +43,10 @@ fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
         .assert_contains("cached pass")
         .assert_lacks("workspace base");
 
-    assert_eq!(record(&repo, TEST_BUILD)["revision"], repo.head().as_str());
+    assert_eq!(
+        record_json(&repo, TEST_BUILD)["revision"],
+        repo.head().as_str()
+    );
     assert!(base_link(&repo, TEST_BUILD).exists());
 }
 
@@ -107,7 +94,7 @@ fn only_an_explicit_base_at_head_is_recorded_and_it_clears_the_failure() {
         .assert_used_the_base()
         .assert_guarded();
 
-    let kept = record(&repo, TEST_BUILD);
+    let kept = record_json(&repo, TEST_BUILD);
 
     assert_eq!(kept["revision"], head.as_str());
     assert_eq!(kept["failed"], Value::Null);
@@ -127,7 +114,7 @@ fn an_edit_after_a_clean_call_uses_the_recorded_base() {
         .assert_success()
         .assert_contains(&using(&head))
         .assert_guarded();
-    assert_eq!(base_notes(&outcome), 1, "{}", outcome.all());
+    assert_eq!(outcome.base_notes(), 1, "{}", outcome.all());
     assert!(!built_a_test_build(&outcome), "{}", outcome.all());
 }
 
@@ -155,7 +142,7 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
     let repo = Repo::new();
     repo.call(&["test"]).assert_success();
     let file = record_file(&repo, TEST_BUILD);
-    let mut rejected = record(&repo, TEST_BUILD);
+    let mut rejected = record_json(&repo, TEST_BUILD);
     rejected["revision"] = git(repo.root(), &["rev-parse", "HEAD~1"]).trim().into();
     fs::write(&file, rejected.to_string()).expect("write the record");
 
@@ -180,7 +167,10 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
         }
     }
 
-    assert_eq!(record(&repo, TEST_BUILD)["revision"], repo.head().as_str());
+    assert_eq!(
+        record_json(&repo, TEST_BUILD)["revision"],
+        repo.head().as_str()
+    );
 }
 
 #[test]
@@ -196,9 +186,9 @@ fn a_dirty_first_call_builds_the_base_at_head_and_records_it() {
         .assert_success()
         .assert_automatic_base(&head)
         .assert_guarded();
-    assert_eq!(base_notes(&outcome), 1, "{}", outcome.all());
+    assert_eq!(outcome.base_notes(), 1, "{}", outcome.all());
 
-    assert_eq!(record(&repo, TEST_BUILD)["revision"], head.as_str());
+    assert_eq!(record_json(&repo, TEST_BUILD)["revision"], head.as_str());
     assert!(base_link(&repo, TEST_BUILD).exists());
 }
 
@@ -254,8 +244,8 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
             short(&head)
         ))
         .assert_contains(&building_the_base);
-    assert_eq!(base_notes(&failed), 1, "{}", failed.all());
-    assert_eq!(record(&repo, CLIPPY)["failed"], head.as_str());
+    assert_eq!(failed.base_notes(), 1, "{}", failed.all());
+    assert_eq!(record_json(&repo, CLIPPY)["failed"], head.as_str());
 
     let skipped = repo.call(&["clippy"]);
 
@@ -263,7 +253,7 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
         .assert_failure()
         .assert_contains("no workspace base:")
         .assert_lacks(&building_the_base);
-    assert_eq!(base_notes(&skipped), 1, "{}", skipped.all());
+    assert_eq!(skipped.base_notes(), 1, "{}", skipped.all());
 }
 
 #[test]
@@ -276,7 +266,7 @@ fn a_base_recorded_on_another_branch_is_not_used() {
     repo.commit_all("edit on the side branch");
     let side = repo.head();
     repo.call(&["test"]).assert_success();
-    assert_eq!(record(&repo, TEST_BUILD)["revision"], side.as_str());
+    assert_eq!(record_json(&repo, TEST_BUILD)["revision"], side.as_str());
     git(repo.root(), &["checkout", "--quiet", "-"]);
     repo.add_comment(unique_stamp());
 

@@ -2,9 +2,7 @@
 //! working tree and reused when the content, the flake directory, the
 //! attribute and the expression are the same.
 
-#![expect(dead_code)]
-
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -116,11 +114,12 @@ fn recordable(
 }
 
 /// The recorded plans of one call: the file, read again on each lookup and
-/// each record, and the answer about unlocked inputs, asked at most once.
+/// each record, and the answer about unlocked inputs with the content it was
+/// asked for.
 pub(crate) struct RecordedPlans {
     file: PathBuf,
     header: String,
-    has_unlocked_input: OnceCell<bool>,
+    has_unlocked_input: RefCell<Option<(Content, bool)>>,
 }
 
 impl RecordedPlans {
@@ -130,7 +129,7 @@ impl RecordedPlans {
         Self {
             file: dir.join(FILE_NAME),
             header: digest(config),
-            has_unlocked_input: OnceCell::new(),
+            has_unlocked_input: RefCell::new(None),
         }
     }
 
@@ -166,7 +165,7 @@ impl RecordedPlans {
                 &before,
                 checks.content().as_ref(),
                 || checks.lock_tracked().unwrap_or(false),
-                || self.unlocked(checks),
+                || self.unlocked(checks, &before),
             )
         {
             self.keep(Entry {
@@ -179,11 +178,21 @@ impl RecordedPlans {
         Ok(plan)
     }
 
-    // A failure of the query counts as an unlocked input.
-    fn unlocked(&self, checks: &impl Checks) -> bool {
-        *self
-            .has_unlocked_input
-            .get_or_init(|| checks.has_unlocked_input().unwrap_or(true))
+    // A failure of the query counts as an unlocked input. The answer is asked
+    // again for another content, since an edit can change the flake's inputs.
+    fn unlocked(&self, checks: &impl Checks, content: &Content) -> bool {
+        let mut answer = self.has_unlocked_input.borrow_mut();
+
+        match &*answer {
+            Some((asked_for, unlocked)) if asked_for == content => *unlocked,
+            _ => {
+                let unlocked = checks.has_unlocked_input().unwrap_or(true);
+
+                *answer = Some((content.clone(), unlocked));
+
+                unlocked
+            }
+        }
     }
 
     fn entries(&self) -> Vec<Entry> {
@@ -578,12 +587,13 @@ mod tests {
     }
 
     #[test]
-    fn the_query_for_unlocked_inputs_runs_once_per_call() {
+    fn the_query_for_unlocked_inputs_runs_once_per_content() {
         let (_dir, plans) = plans();
-        let checks = Fake::steady(content('1', None));
+        let one = || Some(content('1', None));
+        let checks = Fake::sequence([one(), one(), one(), one(), Some(content('2', None))]);
         let evaluations = Cell::new(0);
 
-        for expression in ["a", "b"] {
+        for expression in ["a", "b", "c"] {
             plans
                 .evaluate(&checks, &key(expression), false, || {
                     evaluations.set(evaluations.get() + 1);
@@ -593,8 +603,9 @@ mod tests {
                 .expect("a plan");
         }
 
-        assert_eq!(evaluations.get(), 2);
-        assert_eq!(checks.asked.get(), 1);
+        assert_eq!(evaluations.get(), 3);
+        assert_eq!(checks.asked.get(), 2);
+        assert!(found(&plans, &content('2', None), &key("c")).is_some());
     }
 
     #[test]

@@ -10,6 +10,7 @@
 mod as_cargo;
 mod automatic_base;
 mod check;
+mod recorded_plan;
 mod run;
 mod support;
 
