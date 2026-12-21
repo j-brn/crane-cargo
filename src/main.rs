@@ -12,6 +12,7 @@ mod install;
 mod nix;
 mod process;
 mod real_cargo;
+mod record_file;
 mod recorded_base;
 mod request;
 mod run_lock;

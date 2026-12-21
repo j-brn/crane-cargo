@@ -1,14 +1,12 @@
 //! The recorded base: the last workspace base kept for a base kind and profile,
 //! with the link that keeps it in the store.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
 use crate::nix::Derivation;
+use crate::record_file;
 use crate::request::Subcommand;
 use crate::working_tree::{Commit, WorkingTree};
 
@@ -105,10 +103,7 @@ impl BaseFiles {
     /// The recorded base; an absent, unreadable or malformed record reads as
     /// empty.
     pub(crate) fn read(&self) -> BaseRecord {
-        fs::read(&self.file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        record_file::read_or_default(&self.file)
     }
 
     /// Whether the record names `derivation` at `revision` and no failure of
@@ -143,30 +138,9 @@ impl BaseFiles {
     }
 
     fn write(&self, record: &BaseRecord) {
-        if let Err(error) = self.replace(record) {
+        if let Err(error) = record_file::replace(&self.file, record) {
             eprintln!("warning: cannot record the workspace base: {error:#}");
         }
-    }
-
-    fn replace(&self, record: &BaseRecord) -> Result<()> {
-        use std::io::Write;
-
-        let dir = self
-            .file
-            .parent()
-            .context("the record file has no directory")?;
-
-        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-
-        let mut temporary = NamedTempFile::new_in(dir)
-            .with_context(|| format!("cannot write in {}", dir.display()))?;
-
-        serde_json::to_writer(&mut temporary, record).context("cannot write the record")?;
-        temporary.flush().context("cannot write the record")?;
-        temporary
-            .persist(&self.file)
-            .map(drop)
-            .with_context(|| format!("cannot replace {}", self.file.display()))
     }
 }
 
