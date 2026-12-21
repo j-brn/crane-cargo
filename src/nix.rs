@@ -48,6 +48,11 @@ impl Derivation {
             .is_ok_and(|status| status.success())
     }
 
+    /// The derivation path as text.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// Whether the derivation file is in the store.
     pub(crate) fn exists(&self) -> bool {
         Path::new(&self.0).is_file()
@@ -139,20 +144,29 @@ pub(crate) enum Mode {
     Rebuild,
 }
 
-/// One evaluation of the plan: the flake attribute and the `--apply`
-/// expression that holds the request.
+/// One evaluation of the plan: the flake attribute, the `--apply` expression
+/// that holds the request, and that expression without the base's proposal,
+/// which keys the recorded plan.
 #[derive(Debug)]
 pub(crate) struct Evaluation {
     attribute: String,
     expression: String,
+    key_expression: String,
 }
 
 impl Evaluation {
     /// The evaluation of the plan of `request` for `system`.
     pub(crate) fn new(system: &str, request: &Request) -> Self {
+        let mut unproposed = request.clone();
+
+        if let Some(base) = &mut unproposed.base {
+            base.proposed = None;
+        }
+
         Self {
             attribute: format!(".#{CRANE_CARGO}.{system}.plan"),
             expression: apply_expression(request),
+            key_expression: apply_expression(&unproposed),
         }
     }
 
@@ -161,9 +175,10 @@ impl Evaluation {
         &self.attribute
     }
 
-    /// The `--apply` expression that holds the request.
-    pub(crate) fn expression(&self) -> &str {
-        &self.expression
+    /// The `--apply` expression without the base's proposal, which keys the
+    /// recorded plan.
+    pub(crate) fn key_expression(&self) -> &str {
+        &self.key_expression
     }
 
     /// Runs `nix eval` and reads the plan it prints.
@@ -408,8 +423,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Derivation, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
-        flake_reference, request_expression, system_in, unevaluated,
+        Derivation, Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression,
+        escape_string, flake_reference, request_expression, system_in, unevaluated,
     };
     use crate::request::{Base, Request, Subcommand};
     use crate::working_tree::Commit;
@@ -419,10 +434,37 @@ mod tests {
 
         request.base = Some(Base {
             flake: "git+file:///r?rev=1".into(),
+            proposed: None,
             revision: Commit::repeating('1'),
         });
 
         request
+    }
+
+    #[test]
+    fn a_proposal_reaches_the_expression_but_not_the_key() {
+        let plain = request(Vec::new());
+        let mut proposing = plain.clone();
+        let derivation = Derivation::repeating('b', "x").as_str().to_owned();
+
+        if let Some(base) = &mut proposing.base {
+            base.proposed = Some(derivation.clone());
+        }
+
+        let json = |request: &Request| serde_json::to_value(request).expect("a request serialises");
+        let (plain_evaluation, proposing_evaluation) = (
+            Evaluation::new("x86_64-linux", &plain),
+            Evaluation::new("x86_64-linux", &proposing),
+        );
+
+        assert_eq!(json(&plain)["base"].get("proposed"), None);
+        assert_eq!(json(&proposing)["base"]["proposed"], derivation);
+        assert_ne!(plain_evaluation.expression, proposing_evaluation.expression);
+        assert_eq!(
+            plain_evaluation.key_expression,
+            proposing_evaluation.key_expression
+        );
+        assert_eq!(plain_evaluation.key_expression, plain_evaluation.expression);
     }
 
     #[test]

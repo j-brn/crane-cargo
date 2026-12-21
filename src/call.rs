@@ -351,6 +351,7 @@ mod tests {
         let revision = Commit::repeating('a');
         let base = BaseFlag::Revision(Base {
             flake: "path:/x?rev=aaa".into(),
+            proposed: None,
             revision: revision.clone(),
         });
 

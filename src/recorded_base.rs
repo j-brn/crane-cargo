@@ -66,6 +66,14 @@ impl BaseRecord {
         self.failed.as_ref()
     }
 
+    /// The recorded derivation, when the record names it as the base at
+    /// `revision`.
+    pub(crate) fn derivation_at(&self, revision: &Commit) -> Option<&Derivation> {
+        self.derivation
+            .as_ref()
+            .filter(|_| self.revision.as_ref() == Some(revision))
+    }
+
     /// The recorded revision, when it is `HEAD` of `tree` or one of its
     /// ancestors and the derivation's outputs are in the store.
     pub(crate) fn usable(&self, tree: &WorkingTree) -> Option<&Commit> {
@@ -186,6 +194,23 @@ mod tests {
                 .is_file()
         );
         assert_eq!(files.link(), dir.path().join("crane-cargo/clippy-dev-base"));
+    }
+
+    #[test]
+    fn a_record_gives_its_derivation_only_for_its_revision() {
+        let (_dir, files) = files();
+
+        assert_eq!(files.read().derivation_at(&Commit::repeating('1')), None);
+
+        files.keep(&Commit::repeating('1'), &derivation());
+
+        let record = files.read();
+
+        assert_eq!(
+            record.derivation_at(&Commit::repeating('1')),
+            Some(&derivation())
+        );
+        assert_eq!(record.derivation_at(&Commit::repeating('2')), None);
     }
 
     #[test]

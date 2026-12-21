@@ -7,7 +7,7 @@ use std::{fs, io, slice};
 use anyhow::{Error, Result};
 
 use crate::nix::{self, Derivation, Mode, OutLink, Plan};
-use crate::recorded_base::BaseFiles;
+use crate::recorded_base::{BaseFiles, BaseRecord};
 use crate::request::{Base, Subcommand};
 use crate::working_tree::{Commit, WorkingTree};
 
@@ -61,7 +61,8 @@ pub(crate) fn explicit(
     base: &Base,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
-    let plan = match evaluate(Some(base)) {
+    let base = with_proposal(base.clone(), files.read().derivation_at(&base.revision));
+    let plan = match evaluate(Some(&base)) {
         Ok(plan) => plan,
         Err(error) => {
             let mut plan = evaluate(None)?;
@@ -138,7 +139,13 @@ fn on_clean_tree(
         && !(tree_base_built && plan.artifacts == plan.tree_base)
         && !plan.runs.iter().all(Derivation::outputs_valid)
     {
-        match first_accepted(tree, flake_files, &[candidate], &mut evaluate) {
+        match first_accepted(
+            tree,
+            flake_files,
+            &[candidate],
+            |revision| proposal(revision, &head, plan.tree_base.as_ref(), &record),
+            &mut evaluate,
+        ) {
             Ok((picked, revision)) => {
                 return Ok(Chosen::picked(picked, files, revision, head, true));
             }
@@ -165,7 +172,13 @@ fn on_dirty_tree(
             "its build at {} failed; --base HEAD tries again",
             head.short()
         )),
-        candidates => first_accepted(tree, flake_files, candidates, &mut evaluate),
+        candidates => first_accepted(
+            tree,
+            flake_files,
+            candidates,
+            |revision| proposal(revision, &head, None, &record),
+            &mut evaluate,
+        ),
     };
 
     match attempt {
@@ -200,10 +213,11 @@ fn candidates<'a>(
 
 // A candidate whose flake files differ from the working tree's is skipped
 // unevaluated, so an edited flake never has the committed one evaluated.
-fn first_accepted(
+fn first_accepted<'p>(
     tree: &WorkingTree,
     flake_files: &[PathBuf],
     candidates: &[&Commit],
+    proposal_of: impl Fn(&Commit) -> Option<&'p Derivation>,
     evaluate: &mut impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<(Plan, Commit), String> {
     let mut url = None;
@@ -217,7 +231,9 @@ fn first_accepted(
                     None => url.insert(nix::resolved_url().map_err(|error| last_line(&error))?),
                 };
 
-                match evaluate(Some(&base_at(url, revision))) {
+                let base = with_proposal(base_at(url, revision), proposal_of(revision));
+
+                match evaluate(Some(&base)) {
                     Ok(plan) if plan.workspace_base => return Ok((plan, (*revision).clone())),
                     Ok(plan) => plan.notes.join("; "),
                     Err(error) => last_line(&error),
@@ -235,7 +251,28 @@ fn first_accepted(
 pub(crate) fn base_at(url: &str, revision: &Commit) -> Base {
     Base {
         flake: nix::flake_reference(url, revision.as_str()),
+        proposed: None,
         revision: revision.clone(),
+    }
+}
+
+// The clean tree's own base is what the base at `HEAD` evaluates to, and the
+// recorded derivation is what the base at its revision evaluated to before.
+fn proposal<'a>(
+    revision: &Commit,
+    head: &Commit,
+    tree_base: Option<&'a Derivation>,
+    record: &'a BaseRecord,
+) -> Option<&'a Derivation> {
+    tree_base
+        .filter(|_| revision == head)
+        .or_else(|| record.derivation_at(revision))
+}
+
+fn with_proposal(base: Base, proposal: Option<&Derivation>) -> Base {
+    Base {
+        proposed: proposal.map(|derivation| derivation.as_str().to_owned()),
+        ..base
     }
 }
 
@@ -398,8 +435,51 @@ impl Chosen {
 
 #[cfg(test)]
 mod tests {
-    use super::candidates;
+    use serde_json::json;
+
+    use super::{candidates, proposal};
+    use crate::nix::Derivation;
+    use crate::recorded_base::BaseRecord;
     use crate::working_tree::Commit;
+
+    #[test]
+    fn head_is_proposed_the_tree_base_and_the_recorded_revision_its_derivation() {
+        let (recorded, head, other) = (
+            Commit::repeating('1'),
+            Commit::repeating('2'),
+            Commit::repeating('3'),
+        );
+        let (tree_base, kept) = (
+            Derivation::repeating('a', "x-test-build-0.1.0"),
+            Derivation::repeating('b', "x-test-build-0.1.0"),
+        );
+        let record_at = |revision: &Commit| -> BaseRecord {
+            serde_json::from_value(json!({"revision": revision, "derivation": kept}))
+                .expect("a record")
+        };
+        let (at_recorded, at_head) = (record_at(&recorded), record_at(&head));
+        let empty = BaseRecord::default();
+
+        assert_eq!(
+            proposal(&head, &head, Some(&tree_base), &empty),
+            Some(&tree_base)
+        );
+        assert_eq!(
+            proposal(&head, &head, Some(&tree_base), &at_head),
+            Some(&tree_base)
+        );
+        assert_eq!(proposal(&head, &head, None, &at_head), Some(&kept));
+        assert_eq!(
+            proposal(&recorded, &head, Some(&tree_base), &at_recorded),
+            Some(&kept)
+        );
+        assert_eq!(proposal(&head, &head, None, &at_recorded), None);
+        assert_eq!(
+            proposal(&other, &head, Some(&tree_base), &at_recorded),
+            None
+        );
+        assert_eq!(proposal(&head, &head, None, &empty), None);
+    }
 
     #[test]
     fn a_dirty_tree_tries_the_recorded_base_then_head_unless_it_failed() {

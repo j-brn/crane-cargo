@@ -1,6 +1,6 @@
 //! The recorded plans: the plan of each evaluation, kept per content of the
 //! working tree and reused when the content, the flake directory, the
-//! attribute and the expression are the same.
+//! attribute and the expression without the base's proposal are the same.
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -21,7 +21,7 @@ const LIMIT: usize = 32;
 const RULES: u32 = 1;
 
 /// What one evaluation asks: the flake directory relative to the root, the
-/// attribute and the expression.
+/// attribute and the expression without the base's proposal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Key {
@@ -36,7 +36,7 @@ impl Key {
         Self {
             flake_dir: flake_dir.relative().to_path_buf(),
             attribute: evaluation.attribute().to_owned(),
-            expression: evaluation.expression().to_owned(),
+            expression: evaluation.key_expression().to_owned(),
         }
     }
 }

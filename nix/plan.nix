@@ -221,16 +221,18 @@ in
     `test`. A nextest run with `cargoArgs` is plain and single-partition. The
     `checkArgs` of the workspace reach the nextest, doctest, llvm-cov and
     tarpaulin runs but not the test build. `base` is null, a workspace base
-    derivation or `{ flake = ref; }`; a run on a workspace base built from another
-    source carries the guard. `workspaceBase` tells whether the runs inherit a
-    workspace base; `treeBase` is the working tree's own base derivation, as
-    `bases` gives it, or null for a subcommand without one. `check`, doc,
-    llvm-cov and tarpaulin ignore `base` and `doctestArgs`. `check` and doc
-    inherit the dependency base; `check` writes an empty output and doc writes
-    `share/doc`; llvm-cov writes `lcov.info`, `html/` and `summary.txt`, which
-    name source files relative to the workspace root, and fails without them when
-    a `--fail-under-*` or `--fail-uncovered-*` threshold is missed. tarpaulin
-    writes its cobertura XML and HTML reports into the output root.
+    derivation or `{ flake = ref; proposed = path; }`, where `proposed`, the
+    derivation path expected for the base, is optional; a run on a workspace
+    base built from another source carries the guard. `workspaceBase` tells
+    whether the runs inherit a workspace base; `treeBase` is the working tree's
+    own base derivation, as `bases` gives it, or null for a subcommand without
+    one. `check`, doc, llvm-cov and tarpaulin ignore `base` and `doctestArgs`.
+    `check` and doc inherit the dependency base; `check` writes an empty output
+    and doc writes `share/doc`; llvm-cov writes `lcov.info`, `html/` and
+    `summary.txt`, which name source files relative to the workspace root, and
+    fails without them when a `--fail-under-*` or `--fail-uncovered-*` threshold
+    is missed. tarpaulin writes its cobertura XML and HTML reports into the
+    output root.
   */
   plan =
     {
@@ -245,7 +247,7 @@ in
       named = baseModule.candidate { inherit base subcommand profile; };
       chosen = baseModule.chooseBase {
         treeDeps = deps profile;
-        inherit (named) candidate;
+        inherit (named) candidate proposed;
         treeBase = bases { inherit subcommand profile; };
       };
       baseNotes = named.notes ++ chosen.notes;

@@ -631,8 +631,17 @@ let
     }
   );
   depsPath = defaultWorkspace.checks.deps.drvPath;
+  baseScenariosHold = import ./base-scenarios.nix {
+    inherit
+      lib
+      pkgs
+      defaultWorkspace
+      extraArgs
+      ;
+  };
 
   baseAssertions =
+    assert baseScenariosHold;
     assert lib.assertMsg (
       onOtherDeps.artifacts.drvPath == depsPath && onOtherDeps.notes != [ ] && !onOtherDeps.workspaceBase
     ) "a base on other dependencies is inherited";

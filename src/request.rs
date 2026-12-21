@@ -53,10 +53,13 @@ impl Serialize for Subcommand {
     }
 }
 
-/// The workspace base of a revision: the revision and its locked flake reference.
+/// The workspace base of a revision: the revision, its locked flake reference
+/// and, when known, the derivation path proposed as that base.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Base {
     pub(crate) flake: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) proposed: Option<String>,
     #[serde(skip)]
     pub(crate) revision: Commit,
 }
