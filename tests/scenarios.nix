@@ -680,6 +680,20 @@ let
       && onOtherBuild.notes != [ ]
       && !onOtherBuild.workspaceBase
     ) "a base not built the way the tree builds it is not inherited";
+    assert lib.assertMsg (import ./run-attribute-scenarios.nix {
+      inherit lib;
+      dev =
+        (runOf defaultWorkspace {
+          subcommand = "build";
+          profile = "dev";
+        }).run;
+      release =
+        (runOf defaultWorkspace {
+          subcommand = "build";
+          profile = "release";
+        }).run;
+      guarded = buildRun;
+    }) "run attributes";
     assert lib.assertMsg (fails (guardModule.checkGuard checks.nextest)
       .drvPath) "a run without the guard passes the guard assertion";
     assert lib.assertMsg (

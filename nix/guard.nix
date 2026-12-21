@@ -46,6 +46,7 @@ in
     source is `source`. When that source differs from the run's, the run gets
     the guard: its hook, an empty second output `guard` that only a passing
     verify creates, and the capture of cargo's messages for `builder`.
+    A guarded run is not looked up in binary caches.
   */
   guard =
     { builder, source }:
@@ -60,6 +61,7 @@ in
             nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ [ hook ];
             outputs = lib.unique ((args.outputs or [ "out" ]) ++ [ "guard" ]);
             craneCargoBaseSource = source;
+            allowSubstitutes = args.allowSubstitutes or false;
           }
           // capture.${builder} args
         )

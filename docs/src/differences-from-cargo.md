@@ -20,6 +20,7 @@
 - A failing call exits 1 where cargo exits 101.
 - `cargo build --help` shows crane-cargo's help, while `cargo help build` shows cargo's.
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
+- A dev-profile binary that `build` installs keeps its debug info, whose source paths point into the build sandbox. It also keeps references to the Rust toolchain and the vendored sources in the store, and it is about three times larger than a stripped one. A release binary is stripped and has those references removed.
 - Ctrl-C during a copy can leave a `.crane-cargo-*` file in `target/<profile>/`, or a `.doc.new`, `.llvm-cov.new` or `.tarpaulin.new` directory in `target/`.
 - A cached `check` or `clippy` pass does not replay its warnings.
 - `build -p x`, `clippy -p x` and `check` compile again each dependency whose features differ from the dependency base. For `check` that also holds in a member directory.

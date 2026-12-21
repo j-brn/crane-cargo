@@ -100,9 +100,11 @@ let
       builtins.match profileNamePattern profile != null
     ) "crane-cargo: profile ${builtins.toJSON profile} must match ${profileNamePattern}" profile;
 
+  isDev = profile: profile == "dev";
+
   # crane passes no profile flag for an empty CARGO_PROFILE, so each cargo command
   # picks its own default for dev, as native cargo does (the test profile for tests).
-  craneProfile = profile: if profile == "dev" then "" else profile;
+  craneProfile = profile: if isDev profile then "" else profile;
 
   # The dependency base holds registry crates only, which do not use incremental state,
   # and the coverage runs, check and doc inherit no workspace base.
@@ -116,8 +118,19 @@ let
 
   incrementalAttrs =
     builder: profile:
-    lib.optionalAttrs (incremental && profile == "dev" && lib.elem builder incrementalBuilders) {
+    lib.optionalAttrs (incremental && isDev profile && lib.elem builder incrementalBuilders) {
       CARGO_BUILD_INCREMENTAL = "true";
+    };
+
+  # A dev binary keeps its debug info, so the install skips the reference removals and the strip.
+  # doRemapPathPrefix keeps crane's remap hook from reading dontStrip as a request to remap.
+  devPackageAttrs =
+    builder: profile:
+    lib.optionalAttrs (builder == "package" && isDev profile) {
+      doNotRemoveReferencesToVendorDir = true;
+      doNotRemoveReferencesToRustToolchain = true;
+      dontStrip = true;
+      doRemapPathPrefix = false;
     };
 
   builderOverrides =
@@ -273,6 +286,8 @@ in
     before it decides whether the default arguments apply.
     With `incremental` set, the dev profile builds the builders in `incrementalBuilders`
     incrementally.
+    The dev profile of the package builder keeps debug info and references to the
+    toolchain and vendored sources in the binary, which makes it about three times larger.
   */
   craneArgs =
     builder:
@@ -282,6 +297,7 @@ in
       CARGO_PROFILE = craneProfile (checkedProfile profile);
     }
     // incrementalAttrs builder profile
+    // devPackageAttrs builder profile
     // builderOverrides builder;
 
   /**
