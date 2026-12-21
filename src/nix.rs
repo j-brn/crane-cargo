@@ -48,6 +48,12 @@ impl Derivation {
             .is_ok_and(|status| status.success())
     }
 
+    /// Whether the derivation file is in the store.
+    #[expect(dead_code)]
+    pub(crate) fn exists(&self) -> bool {
+        Path::new(&self.0).is_file()
+    }
+
     /// The path without the store directory: `<hash>-<name>.drv`.
     pub(crate) fn file_name(&self) -> &str {
         self.0
@@ -93,7 +99,7 @@ impl TryFrom<String> for Derivation {
 }
 
 /// What `plan` answers for a request.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Plan {
     pub(crate) runs: Vec<Derivation>,
@@ -118,6 +124,41 @@ pub(crate) enum Mode {
     Rebuild,
 }
 
+/// One evaluation of the plan: the flake attribute and the `--apply`
+/// expression that holds the request.
+#[derive(Debug)]
+pub(crate) struct Evaluation {
+    pub(crate) attribute: String,
+    pub(crate) expression: String,
+}
+
+impl Evaluation {
+    /// The evaluation of the plan of `request` for `system`.
+    pub(crate) fn new(system: &str, request: &Request) -> Self {
+        Self {
+            attribute: format!(".#{CRANE_CARGO}.{system}.plan"),
+            expression: apply_expression(request),
+        }
+    }
+
+    /// Runs `nix eval` and reads the plan it prints.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `nix eval` fails or its answer is not a valid plan.
+    pub(crate) fn run(&self) -> Result<Plan> {
+        let output = process::stdout(
+            Command::new("nix")
+                .args(["eval", "--json", &self.attribute, "--apply"])
+                .arg(&self.expression),
+        )?;
+        let plan: Plan = serde_json::from_slice(&output).context("cannot read the plan")?;
+        plan.validate()?;
+
+        Ok(plan)
+    }
+}
+
 impl Plan {
     /// Evaluates the plan of `request` for `system`.
     ///
@@ -125,21 +166,25 @@ impl Plan {
     ///
     /// Fails when `nix eval` fails or its answer is not a valid plan.
     pub(crate) fn evaluate(system: &str, request: &Request) -> Result<Self> {
-        let attribute = format!(".#{CRANE_CARGO}.{system}.plan");
-        let output = process::stdout(
-            Command::new("nix")
-                .args(["eval", "--json", &attribute, "--apply"])
-                .arg(apply_expression(request)),
-        )?;
-        let plan: Self = serde_json::from_slice(&output).context("cannot read the plan")?;
-        plan.validate()?;
-
-        Ok(plan)
+        Evaluation::new(system, request).run()
     }
 
-    // The plan comes from the repository's own flake, so each field is
-    // checked before the binary uses it.
-    fn validate(&self) -> Result<()> {
+    /// The derivations the plan names.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn derivations(&self) -> impl Iterator<Item = &Derivation> {
+        self.runs
+            .iter()
+            .chain(&self.artifacts)
+            .chain(&self.tree_base)
+    }
+
+    /// Checks each field of the plan before the binary uses it, whether the
+    /// plan was evaluated or read back from a record.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a field of the plan is unusable.
+    pub(crate) fn validate(&self) -> Result<()> {
         if !request::is_name(&self.profile_dir) {
             bail!(
                 "plan field profileDir is not one plain name: {:?}",
@@ -193,6 +238,60 @@ pub(crate) fn system() -> Result<String> {
     let output = process::stdout(Command::new("nix").args(["config", "show", "system"]))?;
 
     Ok(process::text(&output))
+}
+
+/// The text `nix config show` prints.
+#[expect(dead_code)]
+pub(crate) fn config() -> Result<String> {
+    let output = process::stdout(Command::new("nix").args(["config", "show"]))?;
+
+    Ok(process::text(&output))
+}
+
+// The line `system = <value>` of `nix config show`.
+#[cfg_attr(not(test), expect(dead_code))]
+fn system_in(config: &str) -> Result<String> {
+    config
+        .lines()
+        .find_map(|line| line.strip_prefix("system = "))
+        .map(|system| system.trim().to_owned())
+        .context("nix config show printed no system")
+}
+
+/// Whether an input of the flake in `dir` is a dirty git tree, which nix does
+/// not lock and reads again on every evaluation. Run in `dir` with
+/// `--no-write-lock-file`.
+///
+/// # Errors
+///
+/// Fails when nix fails, its answer is not JSON or it names no lock nodes.
+#[expect(dead_code)]
+pub(crate) fn has_unlocked_input(dir: &Path) -> Result<bool> {
+    let metadata = flake_metadata(Command::new("nix").current_dir(dir).args([
+        "flake",
+        "metadata",
+        "--json",
+        "--no-write-lock-file",
+    ]))?;
+
+    any_dirty_input(&metadata).context("the flake metadata names no lock nodes")
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn any_dirty_input(metadata: &serde_json::Value) -> Option<bool> {
+    let nodes = metadata["locks"]["nodes"].as_object()?;
+
+    Some(
+        nodes
+            .values()
+            .any(|node| node["locked"].get("dirtyRev").is_some()),
+    )
+}
+
+fn flake_metadata(command: &mut Command) -> Result<serde_json::Value> {
+    let output = process::stdout(command)?;
+
+    serde_json::from_slice(&output).context("cannot read the flake metadata")
 }
 
 /// Whether a flake offers crane-cargo for a system.
@@ -254,9 +353,7 @@ fn unevaluated(dir: &Path, stderr: &[u8]) -> String {
 
 /// The resolved flake reference of the flake in the working directory.
 pub(crate) fn resolved_url() -> Result<String> {
-    let output = process::stdout(Command::new("nix").args(["flake", "metadata", "--json", "."]))?;
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output).context("cannot read the flake metadata")?;
+    let metadata = flake_metadata(Command::new("nix").args(["flake", "metadata", "--json", "."]))?;
 
     metadata["resolvedUrl"]
         .as_str()
@@ -302,8 +399,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Derivation, Plan, REASON_LIMIT, apply_expression, escape_string, flake_reference,
-        request_expression, unevaluated,
+        Derivation, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
+        flake_reference, request_expression, system_in, unevaluated,
     };
     use crate::request::{Base, Request, Subcommand};
     use crate::working_tree::Commit;
@@ -429,6 +526,43 @@ mod tests {
         assert!(!accepts(&format!("/nix/store/{}-x.drv", "a".repeat(31))));
         assert!(!accepts(&format!("/tmp/{hash}-x.drv")));
         assert!(!accepts("é"));
+    }
+
+    #[test]
+    fn the_system_is_the_value_of_its_line_in_the_configuration() {
+        let config = "extra-system = x\nsystem = x86_64-linux\nsystem-features = kvm\n";
+
+        assert_eq!(system_in(config).expect("a system"), "x86_64-linux");
+        assert_eq!(
+            system_in("sandbox = true\n")
+                .expect_err("no system")
+                .to_string(),
+            "nix config show printed no system"
+        );
+    }
+
+    #[test]
+    fn an_input_locked_to_a_dirty_tree_is_unlocked() {
+        let nodes = |locked: serde_json::Value| {
+            let nodes = json!({"root": {"inputs": {}}, "dep": {"locked": locked}});
+
+            json!({"locks": {"nodes": nodes}})
+        };
+
+        assert_eq!(
+            any_dirty_input(&nodes(json!({"dirtyRev": "a-dirty", "type": "git"}))),
+            Some(true)
+        );
+        assert_eq!(
+            any_dirty_input(&nodes(json!({"rev": "a", "type": "git"}))),
+            Some(false)
+        );
+        assert_eq!(any_dirty_input(&json!({})), None);
+    }
+
+    #[test]
+    fn a_plan_names_its_derivations() {
+        assert_eq!(plan().derivations().count(), 2);
     }
 
     #[test]

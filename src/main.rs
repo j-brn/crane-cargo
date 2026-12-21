@@ -14,6 +14,7 @@ mod process;
 mod real_cargo;
 mod record_file;
 mod recorded_base;
+mod recorded_plan;
 mod request;
 mod run_lock;
 mod working_tree;

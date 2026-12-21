@@ -5,4 +5,5 @@ mod content;
 mod fixture;
 mod tree;
 
+pub(crate) use content::Content;
 pub(crate) use tree::{Commit, FlakeDir, WorkingTree, seen_by_build};

@@ -1,7 +1,5 @@
 //! The content of a working tree: what identifies the tree nix would read.
 
-#![cfg_attr(not(test), expect(dead_code))]
-
 use std::env;
 use std::ffi::OsStr;
 use std::fs;

@@ -85,7 +85,6 @@ impl FlakeDir {
 
     /// The directory relative to the root of the working tree, empty at the
     /// root.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn relative(&self) -> &Path {
         &self.relative
     }
@@ -94,6 +93,11 @@ impl FlakeDir {
     /// tree.
     pub(crate) fn files(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    /// The `flake.lock`, relative to the root of the working tree.
+    pub(crate) fn lock(&self) -> &Path {
+        &self.files[1]
     }
 }
 
@@ -260,7 +264,6 @@ impl WorkingTree {
 
     /// Whether git tracks `path`, relative to the top directory; an
     /// intent-to-add file counts.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn tracks(&self, path: &Path) -> Result<bool> {
         let head = ["--no-optional-locks", "--literal-pathspecs"].map(OsStr::new);
         let tail = ["ls-files", "--error-unmatch", "--"].map(OsStr::new);
