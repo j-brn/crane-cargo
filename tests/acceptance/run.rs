@@ -6,8 +6,8 @@ use std::process::Command;
 use std::thread;
 
 use crate::support::{
-    BINARY, Outcome, Repo, TEST_BUILD, base_link, call_as_cargo_in, call_in, real_cargo,
-    record_file, run_in,
+    BINARY, Outcome, REAL_CARGO, Repo, TEST_BUILD, base_link, call_as_cargo_in, call_in,
+    real_cargo, record_file, run_in,
 };
 
 const ARGUMENTS: &str = "arguments: [\"a\", \"b\"]";
@@ -92,7 +92,7 @@ fn cargo_names_the_real_cargo_by_an_absolute_path() {
 
     let without_variable = run_in(
         &repo.workspace(),
-        Command::new(BINARY).env_remove("CRANE_CARGO_REAL_CARGO"),
+        Command::new(BINARY).env_remove(REAL_CARGO),
         &["run", "-p", "app"],
     );
 

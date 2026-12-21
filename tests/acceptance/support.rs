@@ -17,7 +17,8 @@ const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
 /// The recorded base of `test` and `build` on the dev profile.
 pub(crate) const TEST_BUILD: &str = "test-build-dev-base";
-const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
+/// The variable naming the real cargo.
+pub(crate) const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
 const NO_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_SYSTEM", "/dev/null"),
