@@ -120,12 +120,14 @@ fn recordable(
 }
 
 /// The recorded plans of one call: the file, read again on each lookup and
-/// each record, and the answer about unlocked inputs with the content it was
-/// asked for.
+/// each record, the answer about unlocked inputs with the content it was
+/// asked for, and the content of the call, taken once and kept until
+/// forgotten.
 pub(crate) struct RecordedPlans {
     file: PathBuf,
     header: String,
     has_unlocked_input: RefCell<Option<(Content, bool)>>,
+    content: RefCell<Option<Option<Content>>>,
 }
 
 impl RecordedPlans {
@@ -136,12 +138,14 @@ impl RecordedPlans {
             file: dir.join(FILE_NAME),
             header: digest(config),
             has_unlocked_input: RefCell::new(None),
+            content: RefCell::new(None),
         }
     }
 
-    /// The plan of the evaluation `key` names. A hit answers from the record
-    /// and runs nothing. Otherwise `evaluation` runs and, when the content did
-    /// not change meanwhile and the flake's inputs are locked, the plan is
+    /// The plan of the evaluation `key` names for the content of the call. A
+    /// hit answers from the record and runs nothing. Otherwise `evaluation`
+    /// runs and, when the content now is still the content of the call and
+    /// the flake's inputs are locked, the plan is
     /// recorded. `force` skips the lookup. A failure to record only prints a
     /// warning.
     ///
@@ -155,7 +159,7 @@ impl RecordedPlans {
         force: bool,
         evaluation: impl FnOnce() -> Result<Plan>,
     ) -> Result<Plan> {
-        let before = checks.content();
+        let before = self.content(checks);
 
         if !force
             && let Some(content) = &before
@@ -182,6 +186,36 @@ impl RecordedPlans {
         }
 
         Ok(plan)
+    }
+
+    /// Whether a plan of the flake in `flake_dir`, relative to the root, is
+    /// recorded for the content of the call, which means the flake offered
+    /// crane-cargo for that content. The content is taken only when the flake
+    /// has a recorded plan at all.
+    pub(crate) fn holds_plan_for_content(&self, checks: &impl Checks, flake_dir: &Path) -> bool {
+        let entries: Vec<Entry> = self
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.key.flake_dir == flake_dir)
+            .collect();
+
+        !entries.is_empty()
+            && self
+                .content(checks)
+                .is_some_and(|content| entries.iter().any(|entry| entry.content == content))
+    }
+
+    /// Forgets the content taken, after the call changed the index.
+    pub(crate) fn forget_content(&self) {
+        *self.content.borrow_mut() = None;
+    }
+
+    // Taking the content costs several git calls, so a call takes it once.
+    fn content(&self, checks: &impl Checks) -> Option<Content> {
+        self.content
+            .borrow_mut()
+            .get_or_insert_with(|| checks.content())
+            .clone()
     }
 
     // A failure of the query counts as an unlocked input. The answer is asked
@@ -248,7 +282,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use anyhow::{Result, bail};
     use serde_json::json;
@@ -361,6 +395,49 @@ mod tests {
                 ..Plan::sample()
             })
         })
+    }
+
+    #[test]
+    fn a_plan_for_the_content_in_the_flake_directory_under_the_header_is_held() {
+        let (dir, plans) = plans();
+        let one = content('1', Some('2'));
+        let root = Path::new("");
+        let held = |config: &str, checks: &Fake, flake_dir: &Path| {
+            RecordedPlans::new(&dir.path().join("crane-cargo"), config)
+                .holds_plan_for_content(checks, flake_dir)
+        };
+
+        assert!(!held("config", &Fake::steady(one.clone()), root));
+
+        plans.keep(entry(one.clone(), "e", Plan::sample()));
+
+        assert!(held("config", &Fake::steady(one.clone()), root));
+        assert!(!held("config", &Fake::steady(content('1', None)), root));
+        assert!(!held("config", &Fake::sequence([None]), root));
+        assert!(!held(
+            "config",
+            &Fake::steady(one.clone()),
+            Path::new("sub")
+        ));
+        assert!(!held("other", &Fake::steady(one), root));
+    }
+
+    #[test]
+    fn the_content_is_taken_once_until_forgotten() {
+        let (_dir, plans) = plans();
+        let one = content('1', Some('2'));
+        let checks = Fake::sequence([Some(one.clone()), Some(content('1', Some('3')))]);
+        let evaluations = Cell::new(0);
+
+        plans.keep(entry(one, "e", Plan::sample()));
+
+        assert!(plans.holds_plan_for_content(&checks, Path::new("")));
+        evaluated(&plans, &checks, false, &evaluations).expect("a plan");
+        assert_eq!(evaluations.get(), 0);
+
+        plans.forget_content();
+        evaluated(&plans, &checks, false, &evaluations).expect("a plan");
+        assert_eq!(evaluations.get(), 1);
     }
 
     #[test]
@@ -561,7 +638,6 @@ mod tests {
 
     #[test]
     fn nothing_is_recorded_when_the_content_differs_afterwards() {
-        let (_dir, plans) = plans();
         let evaluations = Cell::new(0);
 
         for contents in [
@@ -569,13 +645,15 @@ mod tests {
             [Some(content('1', None)), None],
             [None, None],
         ] {
+            let (_dir, plans) = plans();
             let checks = Fake::sequence(contents);
 
             evaluated(&plans, &checks, false, &evaluations).expect("a plan");
+
+            assert!(!plans.file.exists());
         }
 
         assert_eq!(evaluations.get(), 3);
-        assert!(!plans.file.exists());
     }
 
     #[test]
@@ -608,10 +686,9 @@ mod tests {
     fn the_query_for_unlocked_inputs_runs_once_per_content() {
         let (_dir, plans) = plans();
         let one = || Some(content('1', None));
-        let checks = Fake::sequence([one(), one(), one(), one(), Some(content('2', None))]);
+        let checks = Fake::sequence([one(), one(), one(), Some(content('2', None))]);
         let evaluations = Cell::new(0);
-
-        for expression in ["a", "b", "c"] {
+        let evaluate = |expression| {
             plans
                 .evaluate(&checks, &key(expression), false, || {
                     evaluations.set(evaluations.get() + 1);
@@ -619,7 +696,12 @@ mod tests {
                     Ok(Plan::sample())
                 })
                 .expect("a plan");
-        }
+        };
+
+        evaluate("a");
+        evaluate("b");
+        plans.forget_content();
+        evaluate("c");
 
         assert_eq!(evaluations.get(), 3);
         assert_eq!(checks.asked.get(), 2);

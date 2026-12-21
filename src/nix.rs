@@ -15,6 +15,8 @@ use crate::request::{self, Request};
 
 const CRANE_CARGO: &str = "lib.crane-cargo";
 const REASON_LIMIT: usize = 200;
+const KEPT_IN_PATH: &[u8] = b"/:@";
+const KEPT_IN_QUERY: &[u8] = b"/:@?";
 
 thread_local! {
     static VALID: RefCell<BTreeSet<Derivation>> = const { RefCell::new(BTreeSet::new()) };
@@ -233,6 +235,39 @@ pub(crate) fn flake_reference(url: &str, revision: &str) -> String {
     format!("{url}{separator}rev={revision}")
 }
 
+/// The flake URL nix resolves for the flake in `dir`, relative to the root
+/// `root` of its git working tree: `git+file://<root>`, with `?dir=<dir>`
+/// below the root.
+pub(crate) fn flake_url(root: &Path, dir: &Path) -> String {
+    let url = format!("git+file://{}", percent_encoded(root, KEPT_IN_PATH));
+
+    if dir.as_os_str().is_empty() {
+        url
+    } else {
+        format!("{url}?dir={}", percent_encoded(dir, KEPT_IN_QUERY))
+    }
+}
+
+// Leaves unencoded what nix leaves unencoded, so the URL is the same text
+// nix gives the flake.
+fn percent_encoded(path: &Path, kept: &[u8]) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .fold(String::new(), |mut text, &byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || kept.contains(&byte) {
+                text.push(char::from(byte));
+            } else {
+                write!(text, "%{byte:02X}").expect("writing to a String does not fail");
+            }
+
+            text
+        })
+}
+
 /// The text `nix config show` prints.
 pub(crate) fn config() -> Result<String> {
     let output = process::stdout(Command::new("nix").args(["config", "show"]))?;
@@ -345,16 +380,6 @@ fn unevaluated(dir: &Path, stderr: &[u8]) -> String {
     }
 }
 
-/// The resolved flake reference of the flake in the working directory.
-pub(crate) fn resolved_url() -> Result<String> {
-    let metadata = flake_metadata(Command::new("nix").args(["flake", "metadata", "--json", "."]))?;
-
-    metadata["resolvedUrl"]
-        .as_str()
-        .map(str::to_owned)
-        .context("the flake metadata has no resolvedUrl")
-}
-
 /// Builds the derivations with live logs and returns their output paths.
 pub(crate) fn build(
     derivations: &[Derivation],
@@ -396,7 +421,7 @@ mod tests {
 
     use super::{
         Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
-        flake_reference, remember_valid, request_expression, system_in, unevaluated,
+        flake_reference, flake_url, remember_valid, request_expression, system_in, unevaluated,
     };
     use crate::derivation::Derivation;
     use crate::request::{Base, Request, Subcommand};
@@ -484,6 +509,40 @@ mod tests {
         assert_eq!(
             flake_reference("git+file:///r?dir=sub", "abc"),
             "git+file:///r?dir=sub&rev=abc"
+        );
+    }
+
+    #[test]
+    fn the_flake_url_names_the_root_and_a_nested_directory() {
+        assert_eq!(
+            flake_url(Path::new("/home/u/repo"), Path::new("")),
+            "git+file:///home/u/repo"
+        );
+        assert_eq!(
+            flake_url(Path::new("/home/u/repo"), Path::new("sub/dir")),
+            "git+file:///home/u/repo?dir=sub/dir"
+        );
+    }
+
+    // The expected texts are what nix 2.35 prints as `resolvedUrl` for these
+    // directories.
+    #[test]
+    fn the_flake_url_is_percent_encoded_as_nix_encodes_it() {
+        assert_eq!(
+            flake_url(
+                Path::new("/t/c sp+a%b ü#q?r&s=t;u'v"),
+                Path::new("n d+ü%x&y=z#w?v")
+            ),
+            "git+file:///t/c%20sp%2Ba%25b%20%C3%BC%23q%3Fr%26s%3Dt%3Bu%27v\
+             ?dir=n%20d%2B%C3%BC%25x%26y%3Dz%23w?v"
+        );
+        assert_eq!(
+            flake_url(
+                Path::new("/t/r~@:!$()*,-_.[]{}|^`\"<>\\ab"),
+                Path::new("n~@:!$()*,-_.[]{}|^`\"<>\\x/y")
+            ),
+            "git+file:///t/r~@:%21%24%28%29%2A%2C-_.%5B%5D%7B%7D%7C%5E%60%22%3C%3E%5Cab\
+             ?dir=n~@:%21%24%28%29%2A%2C-_.%5B%5D%7B%7D%7C%5E%60%22%3C%3E%5Cx/y"
         );
     }
 

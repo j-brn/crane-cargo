@@ -54,7 +54,7 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
         real_cargo::hand_over(Reason::RejectedArguments)?;
     }
 
-    let Some(project) = project()? else {
+    let Some(project) = project(own.evaluate)? else {
         return real_cargo::hand_over(Reason::NotAProject);
     };
     let call = Call::open(subcommand, own, parsed?, project)?;
@@ -78,7 +78,9 @@ struct Project {
     plans: RecordedPlans,
 }
 
-fn project() -> Result<Option<Project>> {
+// A plan recorded for the content now was evaluated from the same flake, so
+// the flake still offers crane-cargo and is not asked again.
+fn project(force: bool) -> Result<Option<Project>> {
     let Some(tree) = WorkingTree::open()? else {
         return Ok(None);
     };
@@ -87,19 +89,23 @@ fn project() -> Result<Option<Project>> {
     };
     let config = nix::config()?;
     let system = nix::system_in(&config)?;
+    let crane_cargo_dir = tree.crane_cargo_dir()?;
+    let plans = RecordedPlans::new(&crane_cargo_dir, &config);
+    let live = Live::new(&tree, &flake_dir);
+    let offer = if !force && plans.holds_plan_for_content(&live, flake_dir.relative()) {
+        Offer::Offered
+    } else {
+        nix::offer(flake_dir.path(), &system)?
+    };
 
-    match nix::offer(flake_dir.path(), &system)? {
-        Offer::Offered => {
-            let crane_cargo_dir = tree.crane_cargo_dir()?;
-
-            Ok(Some(Project {
-                plans: RecordedPlans::new(&crane_cargo_dir, &config),
-                crane_cargo_dir,
-                tree,
-                flake_dir,
-                system,
-            }))
-        }
+    match offer {
+        Offer::Offered => Ok(Some(Project {
+            plans,
+            crane_cargo_dir,
+            tree,
+            flake_dir,
+            system,
+        })),
         Offer::NotOffered => Ok(None),
         Offer::Unevaluated(reason) => {
             eprintln!("warning: running the real cargo: {}", printable(&reason));
@@ -109,10 +115,13 @@ fn project() -> Result<Option<Project>> {
     }
 }
 
-fn resolve_base(tree: &WorkingTree, revision: &str) -> Result<Base> {
+fn resolve_base(tree: &WorkingTree, flake_dir: &FlakeDir, revision: &str) -> Result<Base> {
     let revision = tree.resolve(revision)?;
 
-    Ok(base_choice::base_at(&nix::resolved_url()?, &revision))
+    Ok(base_choice::base_at(
+        &nix::flake_url(tree.root(), flake_dir.relative()),
+        &revision,
+    ))
 }
 
 fn changed_revision(base: &BaseFlag<Base>) -> &str {
@@ -157,7 +166,7 @@ impl Call {
             BaseFlag::Automatic => BaseFlag::Automatic,
             BaseFlag::None => BaseFlag::None,
             BaseFlag::Revision(revision) => {
-                BaseFlag::Revision(resolve_base(&project.tree, &revision)?)
+                BaseFlag::Revision(resolve_base(&project.tree, &project.flake_dir, &revision)?)
             }
         };
 
@@ -206,6 +215,7 @@ impl Call {
         }
 
         self.tree.add_intent(&untracked)?;
+        self.plans.forget_content();
 
         self.plan()
     }
@@ -271,7 +281,7 @@ impl Call {
         match &self.own.base {
             BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files, base, evaluate),
             BaseFlag::Automatic => {
-                base_choice::automatic(&self.tree, self.flake_dir.files(), files, evaluate)
+                base_choice::automatic(&self.tree, &self.flake_dir, files, evaluate)
             }
             BaseFlag::None => base_choice::without(evaluate),
         }
