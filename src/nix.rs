@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, PercentEncode};
 use serde::{Deserialize, Serialize};
 
 use crate::derivation::Derivation;
@@ -15,8 +16,16 @@ use crate::request::{self, Request};
 
 const CRANE_CARGO: &str = "lib.crane-cargo";
 const REASON_LIMIT: usize = 200;
-const KEPT_IN_PATH: &[u8] = b"/:@";
-const KEPT_IN_QUERY: &[u8] = b"/:@?";
+// Both sets keep what nix keeps, so the URL is the same text nix gives the flake.
+const ENCODED_IN_PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/')
+    .remove(b':')
+    .remove(b'@');
+const ENCODED_IN_QUERY: &AsciiSet = &ENCODED_IN_PATH.remove(b'?');
 
 thread_local! {
     static VALID: RefCell<BTreeSet<Derivation>> = const { RefCell::new(BTreeSet::new()) };
@@ -239,33 +248,19 @@ pub(crate) fn flake_reference(url: &str, revision: &str) -> String {
 /// `root` of its git working tree: `git+file://<root>`, with `?dir=<dir>`
 /// below the root.
 pub(crate) fn flake_url(root: &Path, dir: &Path) -> String {
-    let url = format!("git+file://{}", percent_encoded(root, KEPT_IN_PATH));
+    let url = format!("git+file://{}", percent_encoded(root, ENCODED_IN_PATH));
 
     if dir.as_os_str().is_empty() {
         url
     } else {
-        format!("{url}?dir={}", percent_encoded(dir, KEPT_IN_QUERY))
+        format!("{url}?dir={}", percent_encoded(dir, ENCODED_IN_QUERY))
     }
 }
 
-// Leaves unencoded what nix leaves unencoded, so the URL is the same text
-// nix gives the flake.
-fn percent_encoded(path: &Path, kept: &[u8]) -> String {
-    use std::fmt::Write;
+fn percent_encoded<'a>(path: &'a Path, set: &'static AsciiSet) -> PercentEncode<'a> {
     use std::os::unix::ffi::OsStrExt;
 
-    path.as_os_str()
-        .as_bytes()
-        .iter()
-        .fold(String::new(), |mut text, &byte| {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || kept.contains(&byte) {
-                text.push(char::from(byte));
-            } else {
-                write!(text, "%{byte:02X}").expect("writing to a String does not fail");
-            }
-
-            text
-        })
+    percent_encoding::percent_encode(path.as_os_str().as_bytes(), set)
 }
 
 /// The text `nix config show` prints.
@@ -543,6 +538,20 @@ mod tests {
             ),
             "git+file:///t/r~@:%21%24%28%29%2A%2C-_.%5B%5D%7B%7D%7C%5E%60%22%3C%3E%5Cab\
              ?dir=n~@:%21%24%28%29%2A%2C-_.%5B%5D%7B%7D%7C%5E%60%22%3C%3E%5Cx/y"
+        );
+    }
+
+    #[test]
+    fn the_flake_url_encodes_a_path_that_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(
+            flake_url(
+                Path::new(OsStr::from_bytes(b"/tmp/a\xff\x7fb")),
+                Path::new("")
+            ),
+            "git+file:///tmp/a%FF%7Fb"
         );
     }
 
