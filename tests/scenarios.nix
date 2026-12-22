@@ -682,8 +682,9 @@ let
     ) "a base not built the way the tree builds it is not inherited";
     assert lib.assertMsg (import ./run-attribute-scenarios.nix {
       inherit lib;
-      dev =
-        (runOf defaultWorkspace {
+      devWith =
+        commonArgs:
+        (runOf (workspaceWith { inherit commonArgs; }) {
           subcommand = "build";
           profile = "dev";
         }).run;

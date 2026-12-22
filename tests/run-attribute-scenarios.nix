@@ -1,11 +1,12 @@
 # Attributes that a run carries by its guard and by its profile.
 {
   lib,
-  dev,
+  devWith,
   release,
   guarded,
 }:
 let
+  dev = devWith { };
   installAttrs = [
     "doNotRemoveReferencesToVendorDir"
     "doNotRemoveReferencesToRustToolchain"
@@ -21,5 +22,26 @@ assert lib.assertMsg (
 ) "only the dev package run keeps references and debug info";
 assert lib.assertMsg (
   dev.doRemapPathPrefix == false && !(release ? doRemapPathPrefix)
-) "only the dev package run sets doRemapPathPrefix, to keep the source remapping off";
+) "only the dev package run sets doRemapPathPrefix, and it stays off without a request to remap";
+assert lib.assertMsg (
+  (devWith { doRemapPathPrefix = true; }).doRemapPathPrefix == true
+) "the dev package run remaps when commonArgs asks for it";
+assert lib.assertMsg (
+  (devWith { dontStrip = true; }).doRemapPathPrefix == true
+) "the dev package run remaps when commonArgs sets only dontStrip";
+assert lib.assertMsg (
+  (devWith {
+    doRemapPathPrefix = false;
+    dontStrip = true;
+  }).doRemapPathPrefix == false
+) "the dev package run keeps remapping off when commonArgs says so";
+assert lib.assertMsg (
+  (devWith {
+    doRemapPathPrefix = null;
+    dontStrip = true;
+  }).doRemapPathPrefix == true
+) "the dev package run falls back to dontStrip when doRemapPathPrefix is null";
+assert lib.assertMsg (
+  (devWith { dontStrip = null; }).doRemapPathPrefix == false
+) "the dev package run keeps remapping off when dontStrip is null";
 true

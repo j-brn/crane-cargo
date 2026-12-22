@@ -123,14 +123,18 @@ let
     };
 
   # A dev binary keeps its debug info, so the install skips the reference removals and the strip.
-  # doRemapPathPrefix keeps crane's remap hook from reading dontStrip as a request to remap.
+  # doRemapPathPrefix takes what commonArgs gives the base, since remapping changes the rustflags and so the build.
+  # crane's remap hook falls back to dontStrip, so a base that sets only dontStrip remaps.
   devPackageAttrs =
     builder: profile:
     lib.optionalAttrs (builder == "package" && isDev profile) {
       doNotRemoveReferencesToVendorDir = true;
       doNotRemoveReferencesToRustToolchain = true;
       dontStrip = true;
-      doRemapPathPrefix = false;
+      doRemapPathPrefix = lib.findFirst (value: value != null) false [
+        (commonArgs.doRemapPathPrefix or null)
+        (commonArgs.dontStrip or null)
+      ];
     };
 
   builderOverrides =
