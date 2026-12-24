@@ -60,12 +60,25 @@ let
     doInstallCargoArtifacts = false;
   };
 
+  unpackBasesHook = import ./unpack-bases-hook.nix { inherit pkgs; };
+
   onBase =
     builder: build: base: args:
-    guardModule.guard {
-      inherit builder;
-      inherit (base) source;
-    } build (args // { cargoArtifacts = base.artifacts; });
+    guardModule.guard
+      {
+        inherit builder;
+        inherit (base) source;
+      }
+      build
+      (
+        args
+        // {
+          cargoArtifacts = base.artifacts;
+        }
+        // lib.optionalAttrs (base.source != null) {
+          nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ [ unpackBasesHook ];
+        }
+      );
 
   nextest =
     {

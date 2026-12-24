@@ -711,6 +711,10 @@ let
 in
 lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
 // editScenarios
+// import ./unpack-bases-scenarios.nix {
+  inherit pkgs crane checks;
+  workspaceRun = buildRun;
+}
 // {
   fixture-artifacts = pkgs.runCommand "fixture-artifacts" { } ''
     test -e ${checks.testBuild}/target.tar.zst
