@@ -67,6 +67,13 @@ let
       (builtins.head (releaseChecks.plan (request // { profile = "release"; })).runs).drvPath
       == releaseChecks.checks.nextest.drvPath
     ) "checkProfile release is not the plan of a release request";
+    assert lib.assertMsg (lib.all
+      (drv: drv.cargoArtifacts.drvPath == defaultWorkspace.checks.testBuild.drvPath)
+      [
+        defaultWorkspace.checks.nextest
+        defaultWorkspace.checks.doctest
+      ]
+    ) "the nextest or doctest check does not inherit the test build";
     assert lib.assertMsg (lib.all (drv: incrementalOf drv == "true") [
       defaultWorkspace.checks.nextest
       defaultWorkspace.checks.testBuild

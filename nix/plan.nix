@@ -255,15 +255,15 @@ in
         inherit profile cargoArgs;
         base = chosen;
       };
-      # The gate's nextest run inherits the test build of its own source.
-      nextestBase =
-        if base == null && cargoArgs == [ ] then
-          {
+      # Without a base, the gate's test runs inherit the test build of their own source.
+      testRequest =
+        request
+        // lib.optionalAttrs (base == null && cargoArgs == [ ]) {
+          base = {
             artifacts = testBuild profile;
             source = testSrc;
-          }
-        else
-          chosen;
+          };
+        };
       onDeps = run: {
         artifacts = deps profile;
         runs = [ (run { inherit profile cargoArgs; }) ];
@@ -271,11 +271,11 @@ in
       };
       bySubcommand = {
         test = {
-          inherit (nextestBase) artifacts;
+          inherit (testRequest.base) artifacts;
           runs = [
-            (nextest (request // { base = nextestBase; }))
+            (nextest testRequest)
           ]
-          ++ lib.optional (doctestArgs != null) (doctest (request // { cargoArgs = doctestArgs; }));
+          ++ lib.optional (doctestArgs != null) (doctest (testRequest // { cargoArgs = doctestArgs; }));
           notes = baseNotes;
         };
         build = {
