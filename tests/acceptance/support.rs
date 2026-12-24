@@ -37,7 +37,7 @@ const PLANS: &str = "plans";
 
 pub(crate) struct Repo {
     dir: TempDir,
-    _library: TempDir,
+    _library: Option<TempDir>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -353,7 +353,7 @@ impl Repo {
 
         Self {
             dir,
-            _library: library,
+            _library: Some(library),
         }
     }
 
@@ -424,6 +424,23 @@ impl Repo {
             self.dir.path(),
             &["commit", "--quiet", "--message", "lock file"],
         );
+    }
+
+    /// A new worktree of the repository on the new branch `branch` at `HEAD`,
+    /// in a temporary directory of its own.
+    pub(crate) fn worktree(&self, branch: &str) -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().to_str().expect("the path is UTF-8");
+
+        git(
+            self.root(),
+            &["worktree", "add", "--quiet", "-b", branch, path],
+        );
+
+        Self {
+            dir,
+            _library: None,
+        }
     }
 
     pub(crate) fn root(&self) -> &Path {

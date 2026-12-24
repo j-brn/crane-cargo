@@ -11,6 +11,72 @@ use crate::support::{
 
 const CLIPPY: &str = "clippy-dev-base";
 
+fn derivation_path(repo: &Repo, installable: &str, function: &str) -> String {
+    tool(
+        repo.root(),
+        "nix",
+        &["eval", "--raw", installable, "--apply", function],
+    )
+}
+
+fn check(repo: &Repo, name: &str) -> String {
+    let installable = format!(".#checks.{}.{name}", repo.system());
+
+    derivation_path(repo, &installable, "check: check.drvPath")
+}
+
+fn build_test_base(repo: &Repo, revision: &str) {
+    let installable = format!(
+        "git+file://{}?rev={revision}#lib.crane-cargo.{}.bases",
+        repo.root().display(),
+        repo.system()
+    );
+    let base = derivation_path(
+        repo,
+        &installable,
+        "bases: (bases { subcommand = \"test\"; profile = \"dev\"; }).drvPath",
+    );
+
+    tool(
+        repo.root(),
+        "nix",
+        &["build", "--no-link", &format!("{base}^*")],
+    );
+}
+
+// Changes the lock file without a new package from a registry.
+fn depend_on_leaf_in_generated(repo: &Repo) {
+    repo.append(
+        "crates/generated/Cargo.toml",
+        "\n[dependencies]\nleaf = { path = \"../leaf\" }\n",
+    );
+    let lock = repo.path("Cargo.lock");
+    let text = fs::read_to_string(&lock).expect("read the lock file");
+    let entry = "name = \"generated\"\nversion = \"0.1.0\"\n";
+    let edited = text.replace(entry, &format!("{entry}dependencies = [\n \"leaf\",\n]\n"));
+    assert_ne!(edited, text, "the lock file has no entry for generated");
+    fs::write(lock, edited).expect("write the lock file");
+}
+
+fn commit_an_edit(repo: &Repo) -> String {
+    repo.add_comment(unique_stamp());
+    repo.commit_all("edit");
+
+    repo.head()
+}
+
+// A dirty call records the base at `HEAD`, and what it ran on is committed.
+fn committed_after_a_dirty_call(repo: &Repo) -> (String, String) {
+    let recorded = repo.head();
+    repo.add_comment(unique_stamp());
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_automatic_base(&recorded);
+    repo.commit_all("edit");
+
+    (recorded, repo.head())
+}
+
 fn using(revision: &str) -> String {
     format!("using the workspace base at {}", short(revision))
 }
@@ -120,7 +186,7 @@ fn an_edit_after_a_clean_call_uses_the_recorded_base() {
 
 #[test]
 #[ignore = "needs a Nix daemon"]
-fn a_committed_edit_is_a_cached_pass_on_the_recorded_base() {
+fn a_committed_edit_runs_the_checks_build_at_head() {
     let repo = Repo::new();
     let head = repo.head();
     repo.add_comment(unique_stamp());
@@ -128,12 +194,17 @@ fn a_committed_edit_is_a_cached_pass_on_the_recorded_base() {
         .assert_success()
         .assert_automatic_base(&head);
     repo.commit_all("edit");
+    let run = check(&repo, "nextest");
 
     repo.call(&["test"])
         .assert_success()
-        .assert_contains("cached pass")
-        .assert_contains(&using(&head))
-        .assert_lacks("Compiling");
+        .assert_contains(&format!("building '{run}'"))
+        .assert_lacks("workspace base");
+
+    assert_eq!(
+        record_json(&repo, TEST_BUILD)["revision"],
+        repo.head().as_str()
+    );
 }
 
 #[test]
@@ -157,20 +228,22 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
 
         outcome
             .assert_success()
-            .assert_lacks("the workspace base at")
+            .assert_lacks("workspace base")
             .assert_lacks("crane-cargo guard: checked");
-
-        if record_text.is_some() {
-            outcome.assert_lacks("workspace base");
-        } else {
-            outcome.assert_contains("no workspace base: ");
-        }
     }
 
     assert_eq!(
         record_json(&repo, TEST_BUILD)["revision"],
         repo.head().as_str()
     );
+
+    fs::write(&file, rejected.to_string()).expect("write the record");
+    commit_an_edit(&repo);
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_contains("no workspace base: ")
+        .assert_lacks("crane-cargo guard: checked");
 }
 
 #[test]
@@ -331,16 +404,7 @@ fn changed_without_base_compares_with_head() {
 #[ignore = "needs a Nix daemon"]
 fn a_base_on_other_dependencies_is_not_used() {
     let repo = Repo::new();
-    repo.append(
-        "crates/generated/Cargo.toml",
-        "\n[dependencies]\nleaf = { path = \"../leaf\" }\n",
-    );
-    let lock = repo.path("Cargo.lock");
-    let text = fs::read_to_string(&lock).expect("read the lock file");
-    let entry = "name = \"generated\"\nversion = \"0.1.0\"\n";
-    let edited = text.replace(entry, &format!("{entry}dependencies = [\n \"leaf\",\n]\n"));
-    assert_ne!(edited, text, "the lock file has no entry for generated");
-    fs::write(lock, edited).expect("write the lock file");
+    depend_on_leaf_in_generated(&repo);
 
     repo.call(&["test", "-p", "leaf"])
         .assert_success()
@@ -407,4 +471,151 @@ fn a_call_that_links_a_base_removes_the_stale_artifacts_link() {
         .assert_used_the_base();
 
     assert!(link.symlink_metadata().is_err());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_dirty_call_prefers_a_built_base_at_head_to_the_recorded_one() {
+    let repo = Repo::new();
+    let (_, head) = committed_after_a_dirty_call(&repo);
+    build_test_base(&repo, &head);
+    repo.add_comment(unique_stamp());
+
+    let outcome = repo.call(&["test", "-p", "leaf"]);
+
+    outcome
+        .assert_success()
+        .assert_contains(&using(&head))
+        .assert_guarded();
+    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_dirty_call_does_not_build_a_base_at_head_over_the_recorded_one() {
+    let repo = Repo::new();
+    let (recorded, head) = committed_after_a_dirty_call(&repo);
+    repo.add_comment(unique_stamp());
+
+    let outcome = repo.call(&["test", "-p", "leaf"]);
+
+    outcome.assert_success().assert_contains(&using(&recorded));
+    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+
+    build_test_base(&repo, &head);
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_contains(&using(&head));
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_new_worktree_uses_the_base_of_another_and_a_clean_test_runs_the_check() {
+    let repo = Repo::new();
+    let recorded = commit_an_edit(&repo);
+    repo.call(&["test"]).assert_success();
+    let worktree = repo.worktree("side");
+    commit_an_edit(&worktree);
+    worktree.add_comment(unique_stamp());
+
+    let outcome = worktree.call(&["test", "-p", "leaf"]);
+
+    outcome
+        .assert_success()
+        .assert_contains(&using(&recorded))
+        .assert_guarded();
+    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+
+    let worktree = repo.worktree("clean");
+    commit_an_edit(&worktree);
+    let run = check(&worktree, "nextest");
+
+    worktree
+        .call(&["test"])
+        .assert_success()
+        .assert_contains(&format!("building '{run}'"))
+        .assert_lacks("workspace base");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_nearer_base_on_another_lock_file_does_not_hide_a_farther_one() {
+    let repo = Repo::new();
+    let recorded = commit_an_edit(&repo);
+    repo.call(&["test"]).assert_success();
+    let other = repo.worktree("other-dependencies");
+    depend_on_leaf_in_generated(&other);
+    other.commit_all("other dependencies");
+    other.call(&["test"]).assert_success();
+    let worktree = other.worktree("reverted");
+    git(worktree.root(), &["revert", "--no-edit", "HEAD"]);
+    worktree.add_comment(unique_stamp());
+
+    let outcome = worktree.call(&["test", "-p", "leaf"]);
+
+    outcome.assert_success().assert_contains(&using(&recorded));
+    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_base_another_worktree_recorded_on_another_branch_is_not_used() {
+    let repo = Repo::new();
+    let worktree = repo.worktree("side");
+    let side = commit_an_edit(&worktree);
+    worktree.call(&["test"]).assert_success();
+    let head = commit_an_edit(&repo);
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_automatic_base(&head)
+        .assert_lacks(&format!("the workspace base at {}", short(&side)));
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_base_at_head_that_failed_and_is_built_now_is_used() {
+    let repo = Repo::new();
+    let head = commit_an_edit(&repo);
+    repo.call(&["test", "-p", "leaf"]).assert_success();
+    let file = record_file(&repo, TEST_BUILD);
+    fs::create_dir_all(file.parent().expect("a parent")).expect("create directory");
+    fs::write(&file, format!("{{\"failed\":\"{head}\"}}")).expect("write the record");
+    build_test_base(&repo, &head);
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_contains(&using(&head));
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn only_a_clean_call_with_arguments_keeps_the_older_base_after_a_commit() {
+    let repo = Repo::new();
+    let recorded = commit_an_edit(&repo);
+    repo.call(&["test"]).assert_success();
+    repo.call(&["clippy"]).assert_success();
+    let head = commit_an_edit(&repo);
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_contains(&using(&recorded));
+
+    for (subcommand, check_name, base) in [
+        ("test", "nextest", TEST_BUILD),
+        ("clippy", "clippy", CLIPPY),
+    ] {
+        let run = check(&repo, check_name);
+
+        repo.call(&[subcommand])
+            .assert_success()
+            .assert_contains(&format!("building '{run}'"))
+            .assert_lacks("workspace base");
+
+        assert_eq!(record_json(&repo, base)["revision"], head.as_str());
+    }
 }

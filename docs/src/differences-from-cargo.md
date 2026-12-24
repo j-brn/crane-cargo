@@ -41,11 +41,12 @@
 
 ## Bases
 
-- Without `--base`, the same command on the same tree may take another base, depending on what the Nix store holds.
+- Without `--base`, the same command on the same tree may take another base, depending on what the Nix store holds and on what the other worktrees recorded.
 - On a dirty tree the command also evaluates the flake of its base revision, which costs time even when the result is cached.
 - On a clean tree, a call that runs on a workspace base is not the derivation `nix flake check` builds. On a recorded base older than `HEAD` it compiles what changed since that base and relies on the guard. `--base none` runs the check's derivation.
-- The first call on a dirty tree without a recorded base builds the whole workspace base at `HEAD`.
-- An uncommitted change to `Cargo.lock` or the toolchain also rules out every workspace base until it is committed, but only after each base the call tries has been evaluated and rejected.
+- The first call on a dirty tree builds the whole workspace base at `HEAD` when no worktree has a recorded base it can use and the one at `HEAD` is not built.
+- On a clean tree, the first `test` or `clippy` without arguments after a commit compiles the whole workspace, as the flake check does. That also holds for a profile no check uses, such as `test --release`.
+- An uncommitted change to `Cargo.lock` or the toolchain also rules out every workspace base until it is committed. The call finds that out by evaluating: the base at `HEAD` for `Cargo.lock`, and each base it tries for the toolchain.
 
 ## When a call is slow
 

@@ -32,6 +32,17 @@ pub(crate) struct Content {
     tree: Option<String>,
 }
 
+impl Content {
+    /// Whether this is what the commit `head` with the tree `head_tree` holds:
+    /// a clean tree on that commit, or tracked files that make up that tree.
+    pub(crate) fn is_content_of(&self, head: &Commit, head_tree: &str) -> bool {
+        match &self.tree {
+            None => self.head == *head,
+            Some(tree) => tree == head_tree,
+        }
+    }
+}
+
 impl WorkingTree {
     /// The content, or `None` when none can be taken: there is no `HEAD`, the
     /// root has a `.gitmodules`, `GIT_INDEX_FILE` names another index than the
@@ -122,7 +133,7 @@ mod tests {
     use std::path::Path;
 
     use super::super::fixture::{commit, git, initialised, object_count, tracked_file};
-    use super::{INDEX_FILE, WorkingTree};
+    use super::{Content, INDEX_FILE, WorkingTree};
 
     fn tree_of(tree: &WorkingTree) -> Option<String> {
         tree.content_with(None)
@@ -141,6 +152,31 @@ mod tests {
 
         assert_eq!(Some(content.head), tree.head().expect("read HEAD"));
         assert_eq!(content.tree, None);
+    }
+
+    #[test]
+    fn a_commit_is_named_by_its_clean_tree_and_by_the_content_it_was_made_from() {
+        let (dir, tree) = tracked_file();
+        let content = || tree.content_with(None).expect("read").expect("a content");
+        let names_head = |content: &Content| {
+            let head = tree.head().expect("read HEAD").expect("a commit");
+
+            content.is_content_of(&head, &tree.head_tree().expect("read the tree"))
+        };
+        let clean = content();
+
+        assert!(names_head(&clean));
+
+        fs::write(dir.path().join("a.rs"), "two").expect("write a file");
+        let edited = content();
+
+        assert!(!names_head(&edited));
+
+        commit(&tree, "second");
+
+        assert!(names_head(&edited));
+        assert!(!names_head(&clean));
+        assert!(names_head(&content()));
     }
 
     #[test]

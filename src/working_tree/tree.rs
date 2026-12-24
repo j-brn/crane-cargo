@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::{fs, iter};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -219,11 +220,31 @@ impl WorkingTree {
         }
     }
 
-    /// Whether `revision` is `HEAD` or one of its ancestors.
-    pub(crate) fn is_ancestor(&self, revision: &Commit) -> Result<bool> {
-        let output = self.output(["merge-base", "--is-ancestor", revision.as_str(), "HEAD"])?;
+    /// The number of commits `HEAD` has on top of `revision`, or `None` when
+    /// `revision` is not `HEAD` or one of its ancestors.
+    pub(crate) fn commits_since(&self, revision: &Commit) -> Result<Option<u64>> {
+        let range = format!("{}...HEAD", revision.as_str());
+        let output = self.git(["rev-list", "--left-right", "--count", &range])?;
+        let counts = process::text(&output);
+        let (only_revision, only_head) = counts
+            .split_once('\t')
+            .context("git rev-list did not print two counts")?;
 
-        yes_or_no(&output, "cannot compare a revision with HEAD")
+        if only_revision != "0" {
+            return Ok(None);
+        }
+
+        only_head
+            .parse()
+            .map(Some)
+            .context("git rev-list did not print a count")
+    }
+
+    /// The hash of the tree of `HEAD`.
+    pub(crate) fn head_tree(&self) -> Result<String> {
+        let output = self.git(["rev-parse", "--verify", "HEAD^{tree}"])?;
+
+        Ok(process::text(&output))
     }
 
     /// Whether one of `paths` differs between `revision` and the working tree.
@@ -290,6 +311,23 @@ impl WorkingTree {
         let output = self.git(["rev-parse", "--absolute-git-dir"])?;
 
         Ok(PathBuf::from(process::text(&output)).join("crane-cargo"))
+    }
+
+    /// The `crane-cargo` directory of each worktree of the repository, this one
+    /// included, whether or not it exists.
+    pub(crate) fn worktree_crane_cargo_dirs(&self) -> Result<Vec<PathBuf>> {
+        let output = self.git(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let common = PathBuf::from(process::text(&output));
+        let linked = fs::read_dir(common.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path());
+
+        Ok(iter::once(common)
+            .chain(linked)
+            .map(|git_dir| git_dir.join("crane-cargo"))
+            .collect())
     }
 }
 
@@ -383,18 +421,39 @@ mod tests {
     }
 
     #[test]
-    fn an_ancestor_is_an_earlier_commit_of_head_or_head_itself() {
+    fn head_counts_its_commits_since_itself_and_its_ancestors_only() {
         let (_dir, tree) = initialised();
         let first = commit(&tree, "first");
         git(&tree, &["checkout", "--quiet", "-b", "side"]);
         let sibling = commit(&tree, "on the side branch");
         git(&tree, &["checkout", "--quiet", "-"]);
-        let head = commit(&tree, "second");
+        let second = commit(&tree, "second");
+        let head = commit(&tree, "third");
+        let since = |revision| tree.commits_since(revision).expect("count");
 
-        assert!(tree.is_ancestor(&first).expect("compare"));
-        assert!(tree.is_ancestor(&head).expect("compare"));
-        assert!(!tree.is_ancestor(&sibling).expect("compare"));
-        assert!(tree.is_ancestor(&Commit::repeating('1')).is_err());
+        assert_eq!(since(&first), Some(2));
+        assert_eq!(since(&second), Some(1));
+        assert_eq!(since(&head), Some(0));
+        assert_eq!(since(&sibling), None);
+        assert!(tree.commits_since(&Commit::repeating('1')).is_err());
+    }
+
+    #[test]
+    fn every_worktree_has_its_crane_cargo_directory_listed() {
+        let (dir, main) = tracked_file();
+
+        git(&main, &["worktree", "add", "--quiet", "linked"]);
+
+        let linked = WorkingTree {
+            root: dir.path().join("linked"),
+        };
+        let own = |tree: &WorkingTree| tree.crane_cargo_dir().expect("a directory");
+
+        for tree in [&main, &linked] {
+            let dirs = tree.worktree_crane_cargo_dirs().expect("list them");
+
+            assert_eq!(dirs, [own(&main), own(&linked)]);
+        }
     }
 
     #[test]

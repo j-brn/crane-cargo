@@ -4,13 +4,14 @@
 use std::path::Path;
 use std::{fs, io, slice};
 
-use anyhow::{Error, Result};
+use anyhow::Result;
 
+use crate::base_candidates::{self, Candidate, Search};
 use crate::derivation::Derivation;
 use crate::nix::{self, Mode, OutLink, Plan};
-use crate::recorded_base::{BaseFiles, BaseRecord};
+use crate::recorded_base::BaseFiles;
 use crate::request::{Base, Subcommand};
-use crate::working_tree::{Commit, FlakeDir, WorkingTree};
+use crate::working_tree::{Commit, WorkingTree};
 
 /// The plan a call runs and what it keeps as its recorded base.
 pub(crate) struct Chosen {
@@ -62,7 +63,8 @@ pub(crate) fn explicit(
     base: &Base,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
-    let base = with_proposal(base.clone(), files.read().derivation_at(&base.revision));
+    let base =
+        base_candidates::with_proposal(base.clone(), files.read().derivation_at(&base.revision));
     let plan = match evaluate(Some(&base)) {
         Ok(plan) => plan,
         Err(error) => {
@@ -72,7 +74,7 @@ pub(crate) fn explicit(
                 0,
                 format!(
                     "the workspace base is unavailable ({}); using the dependency base",
-                    last_line(&error)
+                    base_candidates::last_line(&error)
                 ),
             );
             plan
@@ -89,105 +91,93 @@ pub(crate) fn explicit(
 }
 
 /// The plan on a workspace base the call picks itself. A clean tree runs
-/// without one when its runs are built or the plan's artifacts are its own
-/// built base, takes the base at `HEAD` when that is built, and otherwise
-/// tries the recorded base. A dirty tree tries the recorded base, then the
-/// base at `HEAD`, skipping a revision whose base failed to build, then none.
+/// without one when its runs are built or they are the tree's own build.
+/// Otherwise the first base that is accepted is taken: the one at `HEAD` when
+/// it is in the store, the recorded one, the recorded ones of other worktrees,
+/// and on a dirty tree the one at `HEAD` built, unless its build failed. Else
+/// the call runs without one.
 ///
 /// # Errors
 ///
 /// Fails when git cannot be read or the plan without a base cannot be
 /// evaluated.
 pub(crate) fn automatic(
-    tree: &WorkingTree,
-    flake_dir: &FlakeDir,
-    files: BaseFiles,
+    search: Search<'_>,
     evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
-    let Some(head) = tree.head()? else {
+    let Some(head) = search.tree.head()? else {
         return without(evaluate);
     };
 
-    if tree.is_clean()? {
-        on_clean_tree(tree, flake_dir, files, head, evaluate)
+    if search.tree.is_clean()? {
+        on_clean_tree(search, head, evaluate)
     } else {
-        on_dirty_tree(tree, flake_dir, files, head, evaluate)
+        on_dirty_tree(search, head, evaluate)
     }
 }
 
 fn on_clean_tree(
-    tree: &WorkingTree,
-    flake_dir: &FlakeDir,
-    files: BaseFiles,
+    search: Search<'_>,
     head: Commit,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
     let mut plan = evaluate(None)?;
-    let tree_base_built = plan
-        .tree_base
-        .as_ref()
-        .is_some_and(Derivation::outputs_valid);
-    let record = files.read();
-    let candidate = if tree_base_built {
-        Some(&head)
-    } else {
-        record
-            .usable(tree)
-            .filter(|revision| record.failed() != Some(revision))
-    };
 
-    if let Some(candidate) = candidate
-        && !(tree_base_built && plan.artifacts == plan.tree_base)
-        && !plan.runs.iter().all(Derivation::outputs_valid)
-    {
-        match first_accepted(
-            tree,
-            flake_dir,
-            &[candidate],
-            |revision| proposal(revision, &head, plan.tree_base.as_ref(), &record),
-            &mut evaluate,
-        ) {
+    if !plan.is_own_build() && !plan.runs.iter().all(Derivation::outputs_valid) {
+        let own = search.files.read().usable(search.tree).map(Candidate::from);
+        let at_head = plan.tree_base.clone().filter(Derivation::outputs_valid);
+
+        match search.accepted(&head, at_head, own, None, &mut evaluate) {
             Ok((picked, revision)) => {
-                return Ok(Chosen::picked(picked, files, revision, head, true));
+                return Ok(Chosen::picked(picked, search.files, revision, head, true));
             }
-            Err(reason) => plan.notes.push(format!("no workspace base: {reason}")),
+            Err(Some(reason)) => plan.notes.push(format!("no workspace base: {reason}")),
+            Err(None) => {}
         }
     }
 
     Ok(Chosen {
         plan,
-        keep: Keep::TreeBase { files, head },
+        keep: Keep::TreeBase {
+            files: search.files,
+            head,
+        },
     })
 }
 
 fn on_dirty_tree(
-    tree: &WorkingTree,
-    flake_dir: &FlakeDir,
-    files: BaseFiles,
+    search: Search<'_>,
     head: Commit,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
-    let record = files.read();
-    let attempt = match candidates(record.usable(tree), &head, record.failed()).as_slice() {
-        [] => Err(format!(
+    let record = search.files.read();
+    let own = record.usable(search.tree).map(Candidate::from);
+    let known = if own.as_ref().is_some_and(|own| own.revision == head) {
+        None
+    } else {
+        search.known_at(&head)
+    };
+    let at_head = known.clone().filter(Derivation::outputs_valid);
+    let build = if record.failed() == Some(&head) {
+        Err(format!(
             "its build at {} failed; --base HEAD tries again",
             head.short()
-        )),
-        candidates => first_accepted(
-            tree,
-            flake_dir,
-            candidates,
-            |revision| proposal(revision, &head, None, &record),
-            &mut evaluate,
-        ),
+        ))
+    } else {
+        Ok(Candidate {
+            revision: head.clone(),
+            proposed: known.or_else(|| record.derivation_at(&head).cloned()),
+        })
     };
 
-    match attempt {
-        Ok((plan, revision)) => Ok(Chosen::picked(plan, files, revision, head, false)),
+    match search.accepted(&head, at_head, own, Some(build), &mut evaluate) {
+        Ok((plan, revision)) => Ok(Chosen::picked(plan, search.files, revision, head, false)),
         Err(reason) => {
             let mut plan = evaluate(None)?;
 
-            plan.notes.push(format!("no workspace base: {reason}"));
+            if let Some(reason) = reason {
+                plan.notes.push(format!("no workspace base: {reason}"));
+            }
 
             Ok(Chosen {
                 plan,
@@ -195,91 +185,6 @@ fn on_dirty_tree(
             })
         }
     }
-}
-
-fn candidates<'a>(
-    recorded: Option<&'a Commit>,
-    head: &'a Commit,
-    failed: Option<&Commit>,
-) -> Vec<&'a Commit> {
-    let mut candidates: Vec<&Commit> = recorded
-        .into_iter()
-        .chain([head])
-        .filter(|revision| Some(*revision) != failed)
-        .collect();
-
-    candidates.dedup();
-    candidates
-}
-
-// A candidate whose flake files differ from the working tree's is skipped
-// unevaluated, so an edited flake never has the committed one evaluated.
-fn first_accepted<'p>(
-    tree: &WorkingTree,
-    flake_dir: &FlakeDir,
-    candidates: &[&Commit],
-    proposal_of: impl Fn(&Commit) -> Option<&'p Derivation>,
-    evaluate: &mut impl FnMut(Option<&Base>) -> Result<Plan>,
-) -> Result<(Plan, Commit), String> {
-    let url = nix::flake_url(tree.root(), flake_dir.relative());
-    let mut reason = String::new();
-
-    for revision in candidates {
-        reason = match tree.differs(revision, flake_dir.files()) {
-            Ok(false) => {
-                let base = with_proposal(base_at(&url, revision), proposal_of(revision));
-
-                match evaluate(Some(&base)) {
-                    Ok(plan) if plan.workspace_base => return Ok((plan, (*revision).clone())),
-                    Ok(plan) => plan.notes.join("; "),
-                    Err(error) => last_line(&error),
-                }
-            }
-            Ok(true) => format!("flake.nix or flake.lock differ from {}", revision.short()),
-            Err(error) => last_line(&error),
-        };
-    }
-
-    Err(reason)
-}
-
-/// The base of `revision` at the flake `url`.
-pub(crate) fn base_at(url: &str, revision: &Commit) -> Base {
-    Base {
-        flake: nix::flake_reference(url, revision.as_str()),
-        proposed: None,
-        revision: revision.clone(),
-    }
-}
-
-// The clean tree's own base is what the base at `HEAD` evaluates to, and the
-// recorded derivation is what the base at its revision evaluated to before.
-fn proposal<'a>(
-    revision: &Commit,
-    head: &Commit,
-    tree_base: Option<&'a Derivation>,
-    record: &'a BaseRecord,
-) -> Option<&'a Derivation> {
-    tree_base
-        .filter(|_| revision == head)
-        .or_else(|| record.derivation_at(revision))
-}
-
-fn with_proposal(base: Base, proposal: Option<&Derivation>) -> Base {
-    Base {
-        proposed: proposal.cloned(),
-        ..base
-    }
-}
-
-fn last_line(error: &Error) -> String {
-    let text = error.to_string();
-
-    text.lines()
-        .rfind(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
 }
 
 // A link left at the old artifacts would keep them from being collected.
@@ -426,72 +331,5 @@ impl Chosen {
             Ok(()) => files.keep(head, derivation),
             Err(error) => eprintln!("warning: cannot link the workspace base: {error:#}"),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{candidates, proposal};
-    use crate::derivation::Derivation;
-    use crate::recorded_base::BaseRecord;
-    use crate::working_tree::Commit;
-
-    #[test]
-    fn head_is_proposed_the_tree_base_and_the_recorded_revision_its_derivation() {
-        let (recorded, head, other) = (
-            Commit::repeating('1'),
-            Commit::repeating('2'),
-            Commit::repeating('3'),
-        );
-        let (tree_base, kept) = (
-            Derivation::repeating('a', "x-test-build-0.1.0"),
-            Derivation::repeating('b', "x-test-build-0.1.0"),
-        );
-        let record_at = |revision: &Commit| -> BaseRecord {
-            serde_json::from_value(json!({"revision": revision, "derivation": kept}))
-                .expect("a record")
-        };
-        let (at_recorded, at_head) = (record_at(&recorded), record_at(&head));
-        let empty = BaseRecord::default();
-
-        assert_eq!(
-            proposal(&head, &head, Some(&tree_base), &empty),
-            Some(&tree_base)
-        );
-        assert_eq!(
-            proposal(&head, &head, Some(&tree_base), &at_head),
-            Some(&tree_base)
-        );
-        assert_eq!(proposal(&head, &head, None, &at_head), Some(&kept));
-        assert_eq!(
-            proposal(&recorded, &head, Some(&tree_base), &at_recorded),
-            Some(&kept)
-        );
-        assert_eq!(proposal(&head, &head, None, &at_recorded), None);
-        assert_eq!(
-            proposal(&other, &head, Some(&tree_base), &at_recorded),
-            None
-        );
-        assert_eq!(proposal(&head, &head, None, &empty), None);
-    }
-
-    #[test]
-    fn a_dirty_tree_tries_the_recorded_base_then_head_unless_it_failed() {
-        let (recorded, head, other) = (
-            Commit::repeating('1'),
-            Commit::repeating('2'),
-            Commit::repeating('3'),
-        );
-
-        assert_eq!(candidates(None, &head, None), [&head]);
-        assert_eq!(candidates(None, &head, Some(&other)), [&head]);
-        assert!(candidates(None, &head, Some(&head)).is_empty());
-        assert_eq!(candidates(Some(&recorded), &head, None), [&recorded, &head]);
-        assert_eq!(candidates(Some(&recorded), &head, Some(&head)), [&recorded]);
-        assert_eq!(candidates(Some(&recorded), &head, Some(&recorded)), [&head]);
-        assert_eq!(candidates(Some(&head), &head, None), [&head]);
-        assert!(candidates(Some(&head), &head, Some(&head)).is_empty());
     }
 }

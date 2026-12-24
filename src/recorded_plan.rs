@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::derivation::Derivation;
 use crate::nix::{self, Evaluation, Plan};
 use crate::record_file;
+use crate::recorded_base::BaseKind;
+use crate::tree_bases::{TreeBase, TreeBases};
 use crate::working_tree::{Content, FlakeDir, WorkingTree};
 
 const FILE_NAME: &str = "plans.json";
@@ -98,6 +100,8 @@ struct Entry {
 struct PlanRecord {
     nix_config: String,
     plans: Vec<Entry>,
+    #[serde(default)]
+    tree_bases: TreeBases,
 }
 
 fn digest(config: &str) -> String {
@@ -146,8 +150,8 @@ impl RecordedPlans {
     /// hit answers from the record and runs nothing. Otherwise `evaluation`
     /// runs and, when the content now is still the content of the call and
     /// the flake's inputs are locked, the plan is
-    /// recorded. `force` skips the lookup. A failure to record only prints a
-    /// warning.
+    /// recorded, with its tree base under `kind_and_profile`. `force` skips
+    /// the lookup. A failure to record only prints a warning.
     ///
     /// # Errors
     ///
@@ -156,6 +160,7 @@ impl RecordedPlans {
         &self,
         checks: &impl Checks,
         key: &Key,
+        kind_and_profile: Option<(BaseKind, &str)>,
         force: bool,
         evaluation: impl FnOnce() -> Result<Plan>,
     ) -> Result<Plan> {
@@ -178,11 +183,22 @@ impl RecordedPlans {
                 || self.unlocked(checks, &before),
             )
         {
-            self.keep(Entry {
+            let tree_base = kind_and_profile.zip(plan.tree_base.clone()).map(
+                |((kind, profile), derivation)| TreeBase {
+                    content: before.clone(),
+                    flake_dir: key.flake_dir.clone(),
+                    kind,
+                    profile: profile.to_owned(),
+                    derivation,
+                },
+            );
+            let entry = Entry {
                 content: before,
                 key: key.clone(),
                 plan: plan.clone(),
-            });
+            };
+
+            self.keep(entry, tree_base);
         }
 
         Ok(plan)
@@ -194,7 +210,8 @@ impl RecordedPlans {
     /// has a recorded plan at all.
     pub(crate) fn holds_plan_for_content(&self, checks: &impl Checks, flake_dir: &Path) -> bool {
         let entries: Vec<Entry> = self
-            .entries()
+            .read()
+            .plans
             .into_iter()
             .filter(|entry| entry.key.flake_dir == flake_dir)
             .collect();
@@ -203,6 +220,11 @@ impl RecordedPlans {
             && self
                 .content(checks)
                 .is_some_and(|content| entries.iter().any(|entry| entry.content == content))
+    }
+
+    /// The recorded tree bases.
+    pub(crate) fn tree_bases(&self) -> TreeBases {
+        self.read().tree_bases
     }
 
     /// Forgets the content taken, after the call changed the index.
@@ -235,13 +257,16 @@ impl RecordedPlans {
         }
     }
 
-    fn entries(&self) -> Vec<Entry> {
+    fn read(&self) -> PlanRecord {
         let record: PlanRecord = record_file::read_or_default(&self.file);
 
         if record.nix_config == self.header {
-            record.plans
-        } else {
-            Vec::new()
+            return record;
+        }
+
+        PlanRecord {
+            nix_config: self.header.clone(),
+            ..PlanRecord::default()
         }
     }
 
@@ -251,7 +276,8 @@ impl RecordedPlans {
         key: &Key,
         exists: impl Fn(&Derivation) -> bool,
     ) -> Option<Plan> {
-        self.entries()
+        self.read()
+            .plans
             .into_iter()
             .find(|entry| entry.key == *key && entry.content == *content)
             .map(|entry| entry.plan)
@@ -259,17 +285,16 @@ impl RecordedPlans {
             .filter(|plan| plan.derivations().all(exists))
     }
 
-    fn keep(&self, entry: Entry) {
-        let mut plans = self.entries();
+    fn keep(&self, entry: Entry, tree_base: Option<TreeBase>) {
+        let mut file = self.read();
 
-        plans.retain(|stored| stored.key != entry.key);
-        plans.insert(0, entry);
-        plans.truncate(LIMIT);
+        if let Some(tree_base) = tree_base {
+            file.tree_bases.keep(tree_base);
+        }
 
-        let file = PlanRecord {
-            nix_config: self.header.clone(),
-            plans,
-        };
+        file.plans.retain(|stored| stored.key != entry.key);
+        file.plans.insert(0, entry);
+        file.plans.truncate(LIMIT);
 
         if let Err(error) = record_file::replace(&self.file, &file) {
             eprintln!("warning: cannot record the plan: {error:#}");
@@ -387,7 +412,7 @@ mod tests {
         force: bool,
         evaluations: &Cell<usize>,
     ) -> Result<Plan> {
-        plans.evaluate(checks, &key("e"), force, || {
+        plans.evaluate(checks, &key("e"), None, force, || {
             evaluations.set(evaluations.get() + 1);
 
             Ok(Plan {
@@ -409,7 +434,7 @@ mod tests {
 
         assert!(!held("config", &Fake::steady(one.clone()), root));
 
-        plans.keep(entry(one.clone(), "e", Plan::sample()));
+        plans.keep(entry(one.clone(), "e", Plan::sample()), None);
 
         assert!(held("config", &Fake::steady(one.clone()), root));
         assert!(!held("config", &Fake::steady(content('1', None)), root));
@@ -429,7 +454,7 @@ mod tests {
         let checks = Fake::sequence([Some(one.clone()), Some(content('1', Some('3')))]);
         let evaluations = Cell::new(0);
 
-        plans.keep(entry(one, "e", Plan::sample()));
+        plans.keep(entry(one, "e", Plan::sample()), None);
 
         assert!(plans.holds_plan_for_content(&checks, Path::new("")));
         evaluated(&plans, &checks, false, &evaluations).expect("a plan");
@@ -445,14 +470,17 @@ mod tests {
         let (_dir, plans) = plans();
         let one = content('1', None);
 
-        plans.keep(entry(
-            one.clone(),
-            "e",
-            Plan {
-                notes: vec!["a note".into()],
-                ..Plan::sample()
-            },
-        ));
+        plans.keep(
+            entry(
+                one.clone(),
+                "e",
+                Plan {
+                    notes: vec!["a note".into()],
+                    ..Plan::sample()
+                },
+            ),
+            None,
+        );
 
         let back = found(&plans, &one, &key("e")).expect("a hit");
 
@@ -475,16 +503,19 @@ mod tests {
     fn keeping_replaces_the_entry_of_the_same_request_shape() {
         let (_dir, plans) = plans();
 
-        plans.keep(entry(content('1', None), "e", Plan::sample()));
-        plans.keep(entry(content('1', None), "f", Plan::sample()));
-        plans.keep(entry(
-            content('2', None),
-            "e",
-            Plan {
-                profile_dir: "release".into(),
-                ..Plan::sample()
-            },
-        ));
+        plans.keep(entry(content('1', None), "e", Plan::sample()), None);
+        plans.keep(entry(content('1', None), "f", Plan::sample()), None);
+        plans.keep(
+            entry(
+                content('2', None),
+                "e",
+                Plan {
+                    profile_dir: "release".into(),
+                    ..Plan::sample()
+                },
+            ),
+            None,
+        );
 
         assert!(found(&plans, &content('1', None), &key("e")).is_none());
         assert!(found(&plans, &content('1', None), &key("f")).is_some());
@@ -501,11 +532,10 @@ mod tests {
         let (_dir, plans) = plans();
 
         for number in 0..LIMIT + 1 {
-            plans.keep(entry(
-                content('1', None),
-                &number.to_string(),
-                Plan::sample(),
-            ));
+            plans.keep(
+                entry(content('1', None), &number.to_string(), Plan::sample()),
+                None,
+            );
         }
 
         assert!(found(&plans, &content('1', None), &key("0")).is_none());
@@ -538,7 +568,7 @@ mod tests {
 
             assert!(found(&plans, &one, &key("e")).is_none());
 
-            plans.keep(entry(content('2', None), "f", Plan::sample()));
+            plans.keep(entry(content('2', None), "f", Plan::sample()), None);
             let file: PlanRecord = record_file::read_or_default(&plans.file);
 
             assert_eq!(file.nix_config, plans.header);
@@ -555,15 +585,18 @@ mod tests {
         let (_dir, plans) = plans();
         let one = content('1', None);
 
-        plans.keep(entry(
-            one.clone(),
-            "bad",
-            Plan {
-                profile_dir: "a/b".into(),
-                ..Plan::sample()
-            },
-        ));
-        plans.keep(entry(one.clone(), "e", Plan::sample()));
+        plans.keep(
+            entry(
+                one.clone(),
+                "bad",
+                Plan {
+                    profile_dir: "a/b".into(),
+                    ..Plan::sample()
+                },
+            ),
+            None,
+        );
+        plans.keep(entry(one.clone(), "e", Plan::sample()), None);
 
         assert!(found(&plans, &one, &key("bad")).is_none());
         assert!(plans.find(&one, &key("e"), |_| false).is_none());
@@ -630,7 +663,7 @@ mod tests {
         let (_dir, plans) = plans();
         let checks = Fake::steady(content('1', None));
 
-        let result = plans.evaluate(&checks, &key("e"), false, || bail!("nix eval failed"));
+        let result = plans.evaluate(&checks, &key("e"), None, false, || bail!("nix eval failed"));
 
         assert!(result.is_err());
         assert!(!plans.file.exists());
@@ -690,7 +723,7 @@ mod tests {
         let evaluations = Cell::new(0);
         let evaluate = |expression| {
             plans
-                .evaluate(&checks, &key(expression), false, || {
+                .evaluate(&checks, &key(expression), None, false, || {
                     evaluations.set(evaluations.get() + 1);
 
                     Ok(Plan::sample())
@@ -717,7 +750,7 @@ mod tests {
         evaluated(&plans, &checks, false, &evaluations).expect("a plan");
 
         let replaced = plans
-            .evaluate(&checks, &key("e"), true, || {
+            .evaluate(&checks, &key("e"), None, true, || {
                 evaluations.set(evaluations.get() + 1);
 
                 Ok(Plan {

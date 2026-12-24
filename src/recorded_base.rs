@@ -11,7 +11,8 @@ use crate::request::Subcommand;
 use crate::working_tree::{Commit, WorkingTree};
 
 /// The kind of workspace base a subcommand inherits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum BaseKind {
     /// The test build, inherited by `test` and `build`.
     TestBuild,
@@ -74,16 +75,47 @@ impl BaseRecord {
             .filter(|_| self.revision.as_ref() == Some(revision))
     }
 
-    /// The recorded revision, when it is `HEAD` of `tree` or one of its
-    /// ancestors and the derivation's outputs are in the store.
-    pub(crate) fn usable(&self, tree: &WorkingTree) -> Option<&Commit> {
-        let (Some(revision), Some(derivation)) = (&self.revision, &self.derivation) else {
-            return None;
-        };
-
-        (tree.is_ancestor(revision).unwrap_or(false) && derivation.outputs_valid())
-            .then_some(revision)
+    /// The recorded revision and derivation, when the revision is `HEAD` of
+    /// `tree` or one of its ancestors and the derivation's outputs are in the
+    /// store.
+    pub(crate) fn usable(&self, tree: &WorkingTree) -> Option<(Commit, Derivation)> {
+        usable_records(vec![self.clone()], tree).next()
     }
+}
+
+// The one rule of which records can be used. A revision git cannot compare
+// with `HEAD` is not used.
+fn usable_records(
+    records: Vec<BaseRecord>,
+    tree: &WorkingTree,
+) -> impl Iterator<Item = (Commit, Derivation)> + use<> {
+    nearest_first(
+        records,
+        &|revision| tree.commits_since(revision).ok().flatten(),
+        Derivation::outputs_valid,
+    )
+}
+
+// `commits_since` gives none for a revision that is not `HEAD` or an ancestor,
+// and `in_store` is asked of a record only when its turn comes.
+fn nearest_first<F: Fn(&Derivation) -> bool>(
+    records: Vec<BaseRecord>,
+    commits_since: &dyn Fn(&Commit) -> Option<u64>,
+    in_store: F,
+) -> impl Iterator<Item = (Commit, Derivation)> + use<F> {
+    let mut near: Vec<(u64, Commit, Derivation)> = records
+        .into_iter()
+        .filter_map(|record| Some((record.revision?, record.derivation?)))
+        .filter_map(|(revision, derivation)| {
+            Some((commits_since(&revision)?, revision, derivation))
+        })
+        .collect();
+
+    near.sort_by_key(|(commits, ..)| *commits);
+
+    near.into_iter()
+        .map(|(_, revision, derivation)| (revision, derivation))
+        .filter(move |(_, derivation)| in_store(derivation))
 }
 
 /// The record file and the base link of one base kind and profile.
@@ -112,6 +144,29 @@ impl BaseFiles {
     /// empty.
     pub(crate) fn read(&self) -> BaseRecord {
         record_file::read_or_default(&self.file)
+    }
+
+    /// The usable records of this base kind and profile in the `crane-cargo`
+    /// directories `dirs`, without those at `known`, nearest to `HEAD` of
+    /// `tree` first. It only reads them, and asks the store about one when it
+    /// is taken.
+    pub(crate) fn usable_in(
+        &self,
+        dirs: &[PathBuf],
+        tree: &WorkingTree,
+        known: Option<&Commit>,
+    ) -> impl Iterator<Item = (Commit, Derivation)> + use<> {
+        let name = self
+            .file
+            .file_name()
+            .expect("the record file is named for its kind and profile");
+        let records = dirs
+            .iter()
+            .map(|dir| record_file::read_or_default::<BaseRecord>(&dir.join(name)))
+            .filter(|record| record.revision.as_ref() != known)
+            .collect();
+
+        usable_records(records, tree)
     }
 
     /// Whether the record names `derivation` at `revision` and no failure of
@@ -154,9 +209,10 @@ impl BaseFiles {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
 
-    use super::{BaseFiles, BaseKind, BaseRecord};
+    use super::{BaseFiles, BaseKind, BaseRecord, nearest_first};
     use crate::derivation::Derivation;
     use crate::request::Subcommand;
     use crate::working_tree::Commit;
@@ -264,6 +320,41 @@ mod tests {
 
         files.keep(&one, &derivation());
         assert_eq!(files.read().failed(), None);
+    }
+
+    #[test]
+    fn records_come_nearest_first_and_the_store_is_asked_one_at_a_time() {
+        let derivation_of = |digit| Derivation::repeating(digit, "x-test-build-0.1.0");
+        let record = |digit: char| {
+            BaseRecord::default().kept(&Commit::repeating(digit), &derivation_of(digit))
+        };
+        let asked = Cell::new(0);
+        let records = "987654321"
+            .chars()
+            .map(record)
+            .chain([BaseRecord::default()])
+            .collect();
+        let mut usable = nearest_first(
+            records,
+            &|revision| {
+                revision.as_str()[..1]
+                    .parse()
+                    .ok()
+                    .filter(|commits| *commits != 1)
+            },
+            |derivation| {
+                asked.set(asked.get() + 1);
+
+                *derivation == derivation_of('8')
+            },
+        );
+
+        assert_eq!(asked.get(), 0);
+        assert_eq!(
+            usable.next(),
+            Some((Commit::repeating('8'), derivation_of('8')))
+        );
+        assert_eq!(asked.get(), 7);
     }
 
     #[test]

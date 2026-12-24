@@ -7,6 +7,7 @@ use std::process::Command;
 use anyhow::{Result, bail};
 
 use crate::after_run::{self, AfterRun};
+use crate::base_candidates::{self, Search};
 use crate::base_choice::{self, Chosen};
 use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
@@ -118,7 +119,7 @@ fn project(force: bool) -> Result<Option<Project>> {
 fn resolve_base(tree: &WorkingTree, flake_dir: &FlakeDir, revision: &str) -> Result<Base> {
     let revision = tree.resolve(revision)?;
 
-    Ok(base_choice::base_at(
+    Ok(base_candidates::base_at(
         &nix::flake_url(tree.root(), flake_dir.relative()),
         &revision,
     ))
@@ -280,9 +281,18 @@ impl Call {
 
         match &self.own.base {
             BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files, base, evaluate),
-            BaseFlag::Automatic => {
-                base_choice::automatic(&self.tree, &self.flake_dir, files, evaluate)
-            }
+            BaseFlag::Automatic => base_choice::automatic(
+                Search {
+                    tree: &self.tree,
+                    flake_dir: &self.flake_dir,
+                    cargo_lock: self.workspace.root.join("Cargo.lock"),
+                    plans: &self.plans,
+                    kind,
+                    profile: &request.profile,
+                    files,
+                },
+                evaluate,
+            ),
             BaseFlag::None => base_choice::without(evaluate),
         }
     }
@@ -295,9 +305,13 @@ impl Call {
         let evaluation = Evaluation::new(&self.system, &request);
         let key = Key::new(&self.flake_dir, &evaluation);
 
+        let kind_and_profile =
+            BaseKind::of(self.subcommand).map(|kind| (kind, request.profile.as_str()));
+
         self.plans.evaluate(
             &Live::new(&self.tree, &self.flake_dir),
             &key,
+            kind_and_profile,
             self.own.evaluate,
             || evaluation.run(),
         )

@@ -181,6 +181,15 @@ impl Evaluation {
 }
 
 impl Plan {
+    /// Whether the runs are the tree's own build: they inherit its base, as
+    /// those of `test` without arguments, or one of them is it, as that of
+    /// `clippy` without arguments.
+    pub(crate) fn is_own_build(&self) -> bool {
+        self.tree_base
+            .as_ref()
+            .is_some_and(|base| self.artifacts.as_ref() == Some(base) || self.runs.contains(base))
+    }
+
     /// The derivations the plan names.
     pub(crate) fn derivations(&self) -> impl Iterator<Item = &Derivation> {
         self.runs

@@ -2,6 +2,7 @@
 //! crane in the Nix sandbox.
 
 mod after_run;
+mod base_candidates;
 mod base_choice;
 mod call;
 mod cargo_args;
@@ -19,6 +20,7 @@ mod recorded_plan;
 mod request;
 mod run_lock;
 mod terminal;
+mod tree_bases;
 mod working_tree;
 mod workspace;
 
