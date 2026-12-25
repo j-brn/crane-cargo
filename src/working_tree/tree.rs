@@ -341,14 +341,19 @@ pub(crate) fn seen_by_build(paths: &[PathBuf], entries: &[PathBuf]) -> Vec<PathB
         .collect()
 }
 
-// Makes git see the repository as nix does. A replace ref would also let the
-// repository fake which commits `HEAD` descends from.
+// Makes git see the repository as nix does. A replace ref, a graft file or a
+// commit-graph could also fake which commits `HEAD` descends from.
 fn as_nix_reads(command: &mut Command) -> &mut Command {
     for name in REPOSITORY_VARIABLES {
         command.env_remove(name);
     }
 
-    command.env("GIT_NO_REPLACE_OBJECTS", "1")
+    command
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null")
+        .args(["-c", "core.commitGraph=false"])
+        // Git prints this hint for any graft file it opens, `/dev/null` too.
+        .args(["-c", "advice.graftFileDeprecated=false"])
 }
 
 fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
@@ -426,11 +431,7 @@ mod tests {
     #[test]
     fn head_counts_its_commits_since_itself_and_its_ancestors_only() {
         let (_dir, tree) = initialised();
-        let first = commit(&tree, "first");
-        git(&tree, &["checkout", "--quiet", "-b", "side"]);
-        let sibling = commit(&tree, "on the side branch");
-        git(&tree, &["checkout", "--quiet", "-"]);
-        let second = commit(&tree, "second");
+        let [first, sibling, second] = forked(&tree);
         let head = commit(&tree, "third");
         let since = |revision| tree.commits_since(revision).expect("count");
 
@@ -444,18 +445,37 @@ mod tests {
     #[test]
     fn a_replace_ref_does_not_make_a_commit_an_ancestor() {
         let (_dir, tree) = initialised();
-        let first = commit(&tree, "first");
-
-        git(&tree, &["checkout", "--quiet", "-b", "side"]);
-        let sibling = commit(&tree, "on the side branch");
-
-        git(&tree, &["checkout", "--quiet", "-"]);
-        let head = commit(&tree, "second");
+        let [first, sibling, head] = forked(&tree);
         let parents = [head.as_str(), first.as_str(), sibling.as_str()];
 
         git(&tree, &[&["replace", "--graft"][..], &parents].concat());
 
         assert_eq!(tree.commits_since(&sibling).expect("count"), None);
+    }
+
+    #[test]
+    fn a_graft_file_does_not_make_a_commit_an_ancestor() {
+        let (dir, tree) = initialised();
+        let [first, sibling, head] = forked(&tree);
+        let graft = [head.as_str(), first.as_str(), sibling.as_str()].join(" ");
+
+        fs::write(dir.path().join(".git/info/grafts"), graft + "\n").expect("write a file");
+
+        assert_eq!(tree.commits_since(&sibling).expect("count"), None);
+    }
+
+    // Returns a first commit, one on a side branch and `HEAD`, which does not
+    // descend from the side branch.
+    fn forked(tree: &WorkingTree) -> [Commit; 3] {
+        let first = commit(tree, "first");
+
+        git(tree, &["checkout", "--quiet", "-b", "side"]);
+        let sibling = commit(tree, "on the side branch");
+
+        git(tree, &["checkout", "--quiet", "-"]);
+        let head = commit(tree, "second");
+
+        [first, sibling, head]
     }
 
     #[test]
