@@ -87,7 +87,7 @@
 
       nixSource = nixpkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
+        fileset = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "nix" || file.hasExt "sh") ./.;
       };
 
       nixCheck =
@@ -139,6 +139,10 @@
               "find . -name '*.nix' -print0 | xargs -0 nixfmt --check";
           statix = nixCheck pkgs "statix" pkgs.statix "statix check .";
           deadnix = nixCheck pkgs "deadnix" pkgs.deadnix "deadnix --fail .";
+          # SC2154: the derivation sets variables that guard-hook.sh reads.
+          shellcheck =
+            nixCheck pkgs "shellcheck" pkgs.shellcheck
+              "find . -name '*.sh' -print0 | xargs -0 shellcheck --exclude=SC2154";
           docs = docs.book;
           docs-options = docs.optionNames;
         }
