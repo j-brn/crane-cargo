@@ -181,11 +181,9 @@ impl WorkingTree {
 
     /// Marks `paths` as intent-to-add.
     pub(crate) fn add_intent(&self, paths: &[PathBuf]) -> Result<()> {
-        let head = ["--literal-pathspecs", "add", "-N", "--"].map(OsStr::new);
-
-        self.git(
-            head.into_iter()
-                .chain(paths.iter().map(|path| path.as_os_str())),
+        process::stdout(
+            self.command(["--literal-pathspecs", "add", "-N", "--"])
+                .args(paths),
         )
         .map(drop)
     }
@@ -247,18 +245,16 @@ impl WorkingTree {
 
     /// Whether one of `paths` differs between `revision` and the working tree.
     pub(crate) fn differs(&self, revision: &Commit, paths: &[PathBuf]) -> Result<bool> {
-        let head = [
-            "--no-optional-locks",
-            "--literal-pathspecs",
-            "diff",
-            "--quiet",
-            revision.as_str(),
-            "--",
-        ]
-        .map(OsStr::new);
-        let output = self.output(
-            head.into_iter()
-                .chain(paths.iter().map(|path| path.as_os_str())),
+        let output = process::output(
+            self.command([
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "diff",
+                "--quiet",
+                revision.as_str(),
+                "--",
+            ])
+            .args(paths),
         )?;
 
         yes_or_no(&output, "cannot compare a revision with the working tree").map(|same| !same)
@@ -296,9 +292,16 @@ impl WorkingTree {
     /// Whether git tracks `path`, relative to the top directory; an
     /// intent-to-add file counts.
     pub(crate) fn tracks(&self, path: &Path) -> Result<bool> {
-        let head = ["--no-optional-locks", "--literal-pathspecs"].map(OsStr::new);
-        let tail = ["ls-files", "--error-unmatch", "--"].map(OsStr::new);
-        let output = self.output(head.into_iter().chain(tail).chain([path.as_os_str()]))?;
+        let output = process::output(
+            self.command([
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "ls-files",
+                "--error-unmatch",
+                "--",
+            ])
+            .arg(path),
+        )?;
 
         yes_or_no(&output, "cannot ask whether git tracks a file")
     }
@@ -488,9 +491,9 @@ mod tests {
         let git_dir = base.join(OsStr::from_bytes(b"git\xff "));
 
         fs::create_dir(&tree.root).expect("create a directory");
-        let separate = [OsStr::new("init"), OsStr::new("--separate-git-dir")];
         let status = tree
-            .command(separate.into_iter().chain([git_dir.as_os_str()]))
+            .command(["init", "--separate-git-dir"])
+            .arg(&git_dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .output()
