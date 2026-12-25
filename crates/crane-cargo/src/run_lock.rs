@@ -108,6 +108,8 @@ fn open_lock_file(directory: &Path, name: &str) -> Result<File> {
 mod tests {
     use std::fs::{self, File, TryLockError};
     use std::slice;
+    use std::thread;
+    use std::time::Duration;
 
     use super::lock_in;
     use crate::derivation::Derivation;
@@ -131,7 +133,13 @@ mod tests {
 
         drop(held);
 
-        assert!(second.try_lock().is_ok());
+        // A child that another test forks shares the lock until it execs, so it
+        // can outlive `held` for a moment.
+        let released = (0..1000).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            second.try_lock().is_ok()
+        });
+        assert!(released, "the released lock");
     }
 
     #[test]
