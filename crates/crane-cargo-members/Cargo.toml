@@ -7,6 +7,7 @@ description = "The members of a cargo workspace as crane-cargo and its guard see
 license.workspace = true
 
 [lib]
+# No doctests here: without this, `test` would build a doctest derivation (see `has_library`).
 doctest = false
 
 [dependencies]

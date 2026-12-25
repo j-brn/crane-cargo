@@ -5,8 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox"
 license.workspace = true
+# Two binaries in the workspace: `run` picks the only `default-run`, as cargo does.
 default-run = "crane-cargo"
 
+# guardSource in flake.nix has this manifest without sources, so cargo needs the explicit path.
 [[bin]]
 name = "crane-cargo"
 path = "src/main.rs"
