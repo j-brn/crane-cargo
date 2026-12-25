@@ -1,0 +1,22 @@
+[package]
+name = "crane-cargo-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The guard that runs inside the sandbox when a crane-cargo run inherits a workspace base"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cargo_metadata.workspace = true
+clap.workspace = true
+crane-cargo-members.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

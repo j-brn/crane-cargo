@@ -47,6 +47,18 @@
           );
         };
 
+      # The command's sources stay out, so that an edit to them leaves the guard's derivation as it is.
+      guardSource = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./crates/crane-cargo/Cargo.toml
+          ./crates/crane-cargo-guard
+          ./crates/crane-cargo-members
+        ];
+      };
+
       # The unit tests of crates/crane-cargo/src/cargo_args/flag.rs check their
       # value flags against the llvm-cov routing table.
       llvmCovRoutingTable =
@@ -96,7 +108,7 @@
     {
       lib = {
         mkRustWorkspace = import ./nix/workspace.nix {
-          inherit mkCraneLib;
+          inherit mkCraneLib guardSource;
           cliSource = crateSource;
         };
         crane-cargo = forAllSystems (system: {
@@ -140,10 +152,18 @@
         }
       );
 
-      packages = forAllSystems (system: {
-        default = (ownWorkspace nixpkgs.legacyPackages.${system}).cli;
-        docs = (ownDocs nixpkgs.legacyPackages.${system}).book;
-      });
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          workspace = ownWorkspace pkgs;
+        in
+        {
+          default = workspace.cli;
+          inherit (workspace) guard;
+          docs = (ownDocs pkgs).book;
+        }
+      );
 
       devShells = forAllSystems (
         system:

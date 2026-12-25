@@ -82,34 +82,6 @@ fn version_is_the_real_cargos_only_under_the_name_cargo() {
 
 #[test]
 #[ignore = "needs the dev shell"]
-fn guard_runs_under_the_name_cargo_without_the_real_cargo() {
-    let repo = Repo::unlocked();
-    let state = tempfile::tempdir().expect("temporary directory");
-    let workspace = repo.workspace();
-    let source = workspace.to_str().expect("UTF-8 path");
-    let state_dir = state.path().to_str().expect("UTF-8 path");
-
-    call_as_cargo_in(
-        &workspace,
-        &[
-            "guard",
-            "record",
-            "--source",
-            source,
-            "--base-source",
-            source,
-            "--state",
-            state_dir,
-        ],
-        None,
-    )
-    .assert_success()
-    .assert_contains("crane-cargo guard: recorded 0 changed");
-    assert!(state.path().join("state.json").is_file());
-}
-
-#[test]
-#[ignore = "needs the dev shell"]
 fn without_the_real_cargo_the_name_cargo_is_an_error_naming_the_variable() {
     let repo = Repo::unlocked();
 

@@ -7,7 +7,7 @@ craneCargoGuardRecord() {
   fi
 
   mkdir -p "@state@"
-  "@craneCargo@" guard record \
+  "@craneCargoGuard@" record \
     --source "$NIX_BUILD_TOP/$(stripHash "$src")" \
     --base-source "$craneCargoBaseSource" \
     --state "@state@"
@@ -15,11 +15,11 @@ craneCargoGuardRecord() {
 
 craneCargoGuardStamp() {
   # Cargo's errors end up in the guard's message, which would show color codes as text.
-  CARGO_TERM_COLOR=never "@craneCargo@" guard stamp --state "@state@" --working-dir "$PWD"
+  CARGO_TERM_COLOR=never "@craneCargoGuard@" stamp --state "@state@" --working-dir "$PWD"
 }
 
 craneCargoGuardVerify() {
-  "@craneCargo@" guard verify \
+  "@craneCargoGuard@" verify \
     --state "@state@" \
     --messages "${cargoBuildLog:-@messages@}" \
     --output "$guard"

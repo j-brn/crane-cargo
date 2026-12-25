@@ -2,10 +2,10 @@
 {
   lib,
   pkgs,
-  cli,
+  guard,
 }:
 let
-  hook = import ./guard-hook.nix { inherit pkgs cli; };
+  hook = import ./guard-hook.nix { inherit pkgs guard; };
 
   messageFormat = "--message-format json-render-diagnostics";
   toMessages = ''>"${hook.messages}"'';

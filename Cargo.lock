@@ -154,6 +154,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crane-cargo-guard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cargo_metadata",
+ "clap",
+ "crane-cargo-members",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "crane-cargo-members"
 version = "0.1.0"
 dependencies = [

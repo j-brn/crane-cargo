@@ -608,7 +608,7 @@ let
 
   guardModule = import ../nix/guard.nix {
     inherit lib pkgs;
-    cli = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) guard;
   };
   testOn =
     workspace: base:
@@ -777,7 +777,7 @@ lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
       (_: {
         cargoArtifacts = retarredBase;
       })
-  ) "the inherited artifacts are not older than the stamped sources";
+  ) "crane-cargo guard: the inherited artifacts are not older than the stamped sources";
 
   # Sources aged back after stamp leave cargo reporting the changed package as fresh,
   # which only verify catches.

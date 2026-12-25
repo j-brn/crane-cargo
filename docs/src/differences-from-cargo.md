@@ -5,7 +5,6 @@
 - A call with a rejected flag runs the real cargo, which compiles natively into `target/`. So does a global flag before the subcommand, as in `cargo -q build`.
 - `+toolchain` is passed to the real cargo, which fails on it unless that cargo is a rustup proxy.
 - Cargo's `[alias]` configuration is not read. A user alias such as `ci = "test"` is an unknown subcommand, so the real cargo expands it and runs natively. An alias that redefines `b`, `c`, `d`, `r` or `t` is ignored, since crane-cargo's own short form wins.
-- `cargo guard` is crane-cargo's [guard](bases-and-the-guard.md#the-guard), so a `cargo-guard` plugin cannot be reached.
 - A second cargo workspace below a crane-cargo flake is built as the flake's workspace.
 
 ## Arguments and output

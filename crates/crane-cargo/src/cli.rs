@@ -2,14 +2,11 @@
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::PathBuf;
 
 use clap::{ArgAction, Command, CommandFactory, Parser};
 
 use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
 use crate::request::Subcommand;
-
-const GUARD: &str = "guard";
 
 /// Runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through crane in the
 /// Nix sandbox.
@@ -156,7 +153,7 @@ pub(crate) struct CheckArgs {
     rerun: RerunArgs,
 }
 
-/// A subcommand of `crane-cargo` and the hidden guard.
+/// A subcommand of `crane-cargo`.
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum Invocation {
     /// Run cargo nextest and the doctests through crane.
@@ -214,16 +211,11 @@ pub(crate) enum Invocation {
         after_help = format!("Every other argument goes to cargo tarpaulin. It runs on x86_64-linux only.\nThe reports are written to <target>/{}.", tarpaulin_reports())
     )]
     Tarpaulin(CallArgs),
-    /// Run a step of the guard inside the sandbox.
-    #[command(name = GUARD, hide = true, subcommand)]
-    Guard(GuardStep),
 }
 
 /// What the first argument after the program name names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstArgument {
-    /// The hidden guard.
-    Guard,
     /// A call subcommand or its short form.
     Call,
     /// No argument, a flag, or `help`.
@@ -249,7 +241,6 @@ impl FirstArgument {
         match command.find_subcommand(argument).map(Command::get_name) {
             None => Self::Unknown,
             Some("help") => Self::TopLevel,
-            Some(GUARD) => Self::Guard,
             Some(_) => Self::Call,
         }
     }
@@ -257,8 +248,8 @@ impl FirstArgument {
 
 impl Invocation {
     /// The subcommand of a call with its own flags and the arguments for
-    /// cargo, with their `--` separator; a guard step comes back unchanged.
-    pub(crate) fn split(self) -> Result<(Subcommand, OwnFlags, Vec<String>), GuardStep> {
+    /// cargo, with their `--` separator.
+    pub(crate) fn split(self) -> (Subcommand, OwnFlags, Vec<String>) {
         let (subcommand, (own, tail), changed, rerun) = match self {
             Self::Test(args) => (
                 Subcommand::Test,
@@ -283,7 +274,6 @@ impl Invocation {
             Self::Doc(call) => (Subcommand::Doc, call.split(), false, false),
             Self::LlvmCov(call) => (Subcommand::LlvmCov, call.split(), false, false),
             Self::Tarpaulin(call) => (Subcommand::Tarpaulin, call.split(), false, false),
-            Self::Guard(step) => return Err(step),
         };
         let own = OwnFlags {
             changed,
@@ -291,7 +281,7 @@ impl Invocation {
             ..own
         };
 
-        Ok((subcommand, own, tail))
+        (subcommand, own, tail)
     }
 }
 
@@ -307,45 +297,6 @@ pub(crate) fn own_flag(subcommand: Subcommand, name: &str) -> Option<bool> {
         .collect();
 
     (!takers.is_empty()).then(|| takers.contains(&subcommand.name()))
-}
-
-/// A step of the guard that runs inside the sandbox.
-#[derive(clap::Subcommand, Debug)]
-pub(crate) enum GuardStep {
-    /// List the paths that differ between the run's source and the base's source.
-    Record {
-        /// The run's unpacked source tree.
-        #[arg(long)]
-        source: PathBuf,
-        /// The source tree the base was built from.
-        #[arg(long)]
-        base_source: PathBuf,
-        /// The directory that receives the guard's state file.
-        #[arg(long)]
-        state: PathBuf,
-    },
-    /// Give the recorded paths a current modification time and fail when an inherited
-    /// artifact is too new.
-    Stamp {
-        /// The directory that holds the guard's state file.
-        #[arg(long)]
-        state: PathBuf,
-        /// The directory cargo runs in.
-        #[arg(long)]
-        working_dir: PathBuf,
-    },
-    /// Fail when cargo reported a unit as fresh although one of its inputs was recorded.
-    Verify {
-        /// The directory that holds the guard's state file.
-        #[arg(long)]
-        state: PathBuf,
-        /// The file that holds cargo's JSON messages.
-        #[arg(long)]
-        messages: PathBuf,
-        /// The empty file to create when the check passes.
-        #[arg(long)]
-        output: PathBuf,
-    },
 }
 
 #[cfg(test)]
@@ -367,7 +318,6 @@ mod tests {
             .expect("arguments parse")
             .invocation
             .split()
-            .expect("a call subcommand")
     }
 
     fn error(argv: &[&str]) -> String {
@@ -636,7 +586,6 @@ mod tests {
             (Some("d"), FirstArgument::Call),
             (Some("r"), FirstArgument::Call),
             (Some("t"), FirstArgument::Call),
-            (Some("guard"), FirstArgument::Guard),
             (Some("help"), FirstArgument::TopLevel),
             (Some("--version"), FirstArgument::TopLevel),
             (Some("-q"), FirstArgument::TopLevel),

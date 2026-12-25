@@ -11,7 +11,6 @@ mod cargo_output;
 mod cli;
 mod derivation;
 mod filter;
-mod guard;
 mod install;
 mod nix;
 mod nix_build;
@@ -33,24 +32,27 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Parser;
 
-use cli::{Cli, FirstArgument, GuardStep};
+use cli::{Cli, FirstArgument};
 use real_cargo::Reason;
 
 fn main() -> ExitCode {
-    let code = run().unwrap_or_else(|error| {
-        nix_build::print_error(&error);
+    let code = match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            nix_build::print_error(&error);
 
-        ExitCode::FAILURE
-    });
+            ExitCode::FAILURE
+        }
+    };
 
     terminal::clear_status();
 
     code
 }
 
-fn run() -> Result<ExitCode> {
+fn run() -> Result<()> {
     let reason = match FirstArgument::of(env::args_os().nth(1).as_deref()) {
-        FirstArgument::Guard | FirstArgument::Call => None,
+        FirstArgument::Call => None,
         FirstArgument::TopLevel => Some(Reason::TopLevel),
         FirstArgument::Unknown => Some(Reason::UnknownSubcommand),
     };
@@ -59,32 +61,7 @@ fn run() -> Result<ExitCode> {
         real_cargo::hand_over(reason)?;
     }
 
-    match Cli::parse().invocation.split() {
-        Ok((subcommand, own, tail)) => call::run(subcommand, own, &tail)?,
-        Err(step) => {
-            if let Err(error) = guard_step(step) {
-                guard::report(&format!("{error:?}"));
+    let (subcommand, own, tail) = Cli::parse().invocation.split();
 
-                return Ok(ExitCode::FAILURE);
-            }
-        }
-    }
-
-    Ok(ExitCode::SUCCESS)
-}
-
-fn guard_step(step: GuardStep) -> Result<()> {
-    match step {
-        GuardStep::Record {
-            source,
-            base_source,
-            state,
-        } => guard::record(&source, &base_source, &state),
-        GuardStep::Stamp { state, working_dir } => guard::stamp(&state, &working_dir),
-        GuardStep::Verify {
-            state,
-            messages,
-            output,
-        } => guard::verify(&state, &messages, &output),
-    }
+    call::run(subcommand, own, &tail)
 }

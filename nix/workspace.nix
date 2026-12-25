@@ -1,12 +1,17 @@
 # mkRustWorkspace: a cargo workspace's checks, plan and bases, and the crane-cargo command.
-{ mkCraneLib, cliSource }:
+{
+  mkCraneLib,
+  cliSource,
+  guardSource,
+}:
 let
   defaults = import ./workspace-defaults.nix;
 in
 /**
   Builds the checks of a cargo workspace through the caller's `craneLib` and
   returns them with `plan` and `bases` for the crane-cargo command, the
-  command itself as `cli` and the command as a `cargo` wrapper.
+  command itself as `cli`, its guard as `guard` and the command as a `cargo`
+  wrapper.
   `nix/options.nix` describes the arguments.
 */
 {
@@ -25,11 +30,14 @@ in
 let
   pkgs = craneLib.callPackage ({ pkgs }: pkgs) { };
   inherit (pkgs) lib;
-  cli = import ./cli.nix {
-    inherit lib;
-    craneLib = mkCraneLib pkgs;
-    src = cliSource;
-  };
+  inherit
+    (import ./cli.nix {
+      inherit lib cliSource guardSource;
+      craneLib = mkCraneLib pkgs;
+    })
+    cli
+    guard
+    ;
   cargo = import ./cargo-wrapper.nix {
     inherit
       lib
@@ -64,7 +72,7 @@ let
       builderArgs
       ;
     baseModule = import ./base.nix { inherit lib pkgs; };
-    guardModule = import ./guard.nix { inherit lib pkgs cli; };
+    guardModule = import ./guard.nix { inherit lib pkgs guard; };
   };
 in
 {
@@ -84,5 +92,5 @@ in
     optionalChecks
     ;
   inherit (planned) plan bases;
-  inherit cli cargo;
+  inherit cli guard cargo;
 }
