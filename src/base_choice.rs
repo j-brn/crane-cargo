@@ -1,5 +1,5 @@
-//! Which workspace base a call of `test`, `build` or `clippy` uses, and what
-//! it keeps as the recorded base.
+//! Which workspace base a call of `test`, `build`, `clippy` or `run` uses, and
+//! what it keeps as the recorded base.
 
 use std::path::Path;
 use std::{fs, io, mem};
