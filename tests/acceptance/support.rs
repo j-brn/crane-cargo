@@ -71,7 +71,7 @@ impl Outcome {
         format!("{}\n{}", self.stdout, self.stderr)
     }
 
-    /// The first  of standard error, and the outcome without it.
+    /// The first line of standard error, and the outcome without it.
     pub(crate) fn split_first_stderr_line(&self) -> (&str, Self) {
         let (first, rest) = self.stderr.split_once('\n').unwrap_or((&self.stderr, ""));
 
@@ -131,6 +131,14 @@ impl Outcome {
 
     pub(crate) fn assert_automatic_base(&self, revision: &str) -> &Self {
         self.assert_contains(&format!("the workspace base at {}", short(revision)))
+    }
+
+    /// Whether nix built a derivation whose name contains `name`. Only the output
+    /// of a call with `-v` says so.
+    pub(crate) fn built(&self, name: &str) -> bool {
+        self.all()
+            .lines()
+            .any(|line| line.contains("building '") && line.contains(name))
     }
 
     /// The number of notes about the workspace base.
@@ -516,6 +524,13 @@ impl Repo {
 
     pub(crate) fn call(&self, args: &[&str]) -> Outcome {
         call_in(&self.workspace(), args)
+    }
+
+    /// Calls crane-cargo in the workspace with `-v` after the subcommand.
+    pub(crate) fn call_verbose(&self, args: &[&str]) -> Outcome {
+        let (subcommand, rest) = args.split_first().expect("a subcommand");
+
+        self.call(&[&[*subcommand, "-v"], rest].concat())
     }
 
     /// Calls crane-cargo in the workspace with `GIT_INDEX_FILE` set to `index`.

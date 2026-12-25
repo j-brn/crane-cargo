@@ -141,7 +141,7 @@ fn check_under_the_name_cargo_runs_through_crane() {
         Some(&real_cargo()),
     )
     .assert_success();
-    call_as_cargo_in(&repo.workspace(), &["c"], Some(&real_cargo()))
+    call_as_cargo_in(&repo.workspace(), &["c", "-v"], Some(&real_cargo()))
         .assert_success()
         .assert_contains("cached pass");
     assert!(!repo.path("target").exists());

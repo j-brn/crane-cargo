@@ -10,6 +10,7 @@
 mod as_cargo;
 mod automatic_base;
 mod check;
+mod output;
 mod recorded_plan;
 mod run;
 mod support;
@@ -25,7 +26,7 @@ fn test_passes_and_is_cached() {
     let repo = Repo::new();
 
     repo.call(&["test"]).assert_success();
-    repo.call(&["test"])
+    repo.call_verbose(&["test"])
         .assert_success()
         .assert_contains("cached pass");
 }
@@ -54,7 +55,7 @@ fn concurrent_calls_for_one_run_build_it_once() {
     let outcomes: Vec<Outcome> = thread::scope(|scope| {
         let calls: Vec<_> = repos
             .iter()
-            .map(|repo| scope.spawn(|| repo.call(&["test", "-p", "leaf"])))
+            .map(|repo| scope.spawn(|| repo.call_verbose(&["test", "-p", "leaf"])))
             .collect();
 
         calls
@@ -62,19 +63,19 @@ fn concurrent_calls_for_one_run_build_it_once() {
             .map(|call| call.join().expect("the call finishes"))
             .collect()
     });
-    let mut tested_and_cached: Vec<(bool, bool)> = outcomes
+    let mut built_and_cached: Vec<(bool, bool)> = outcomes
         .iter()
         .map(|outcome| {
-            let text = outcome.assert_success().all();
+            let text = outcome.assert_success().assert_contains("increments").all();
 
-            (text.contains("increments"), text.contains("cached pass"))
+            (outcome.built("-nextest"), text.contains("cached pass"))
         })
         .collect();
 
-    tested_and_cached.sort_unstable();
+    built_and_cached.sort_unstable();
 
     assert_eq!(
-        tested_and_cached,
+        built_and_cached,
         [(false, true), (true, false)],
         "{}\n---\n{}",
         outcomes[0].all(),
@@ -164,7 +165,7 @@ fn changed_test_runs_the_new_test_on_the_workspace_base() {
     let repo = Repo::new();
     repo.add_leaf_test("added_by_the_edit", 10);
 
-    repo.call(&["test", "--base", "HEAD", "--changed", "--rerun"])
+    repo.call_verbose(&["test", "--base", "HEAD", "--changed", "--rerun"])
         .assert_success()
         .assert_used_the_base()
         .assert_contains("added_by_the_edit")
@@ -177,7 +178,7 @@ fn changed_test_fails_when_the_new_test_fails() {
     let repo = Repo::new();
     repo.add_leaf_test("fails_on_purpose", 11);
 
-    repo.call(&["test", "--base", "HEAD", "--changed"])
+    repo.call_verbose(&["test", "--base", "HEAD", "--changed"])
         .assert_failure()
         .assert_used_the_base()
         .assert_contains("fails_on_purpose");
@@ -189,7 +190,7 @@ fn clippy_runs_on_the_workspace_base_after_an_edit() {
     let repo = Repo::new();
     repo.add_leaf_test("added_for_clippy", 10);
 
-    repo.call(&["clippy", "--base", "HEAD", "--rerun"])
+    repo.call_verbose(&["clippy", "--base", "HEAD", "--rerun"])
         .assert_success()
         .assert_used_the_base()
         .assert_guarded();
@@ -202,7 +203,7 @@ fn build_runs_on_the_workspace_base_after_an_edit() {
     repo.add_leaf_test("added_for_build", 10);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["build", "--base", "HEAD"])
+    repo.call_verbose(&["build", "--base", "HEAD"])
         .assert_success()
         .assert_used_the_base()
         .assert_guarded();
@@ -218,7 +219,7 @@ fn unavailable_base_falls_back_to_the_dependency_base() {
 
     repo.call(&["test", "--base", "HEAD~1", "-p", "leaf"])
         .assert_success()
-        .assert_contains("the workspace base is unavailable")
+        .assert_contains("warning: the workspace base is unavailable")
         .assert_contains("using the dependency base");
 }
 
@@ -255,7 +256,7 @@ fn changed_narrows_with_a_filterset() {
 fn a_package_with_features_passes_through_and_a_wrong_name_fails() {
     let repo = Repo::new();
 
-    repo.call(&[
+    repo.call_verbose(&[
         "test",
         "--rerun",
         "-p",

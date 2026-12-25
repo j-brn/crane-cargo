@@ -7,6 +7,9 @@ description = "Runs cargo test, build, run, check, clippy, doc, llvm-cov and tar
 license = "MIT"
 
 [dependencies]
+anstream = { version = "1", default-features = false, features = ["auto"] }
+anstyle = { version = "1", default-features = false }
+anstyle-parse = { version = "1", default-features = false, features = ["utf8"] }
 anyhow = "1"
 cargo_metadata = "0.23"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

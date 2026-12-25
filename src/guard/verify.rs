@@ -12,6 +12,7 @@ use super::BASE_NONE_HINT;
 use super::build_script::ExecutedBuildScript;
 use super::dep_info::DepInfo;
 use super::normalize::normalize;
+use super::report::report;
 use super::state::{Stamp, State};
 
 const NO_MESSAGES: &str = "no cargo messages were captured; pass --cargo-message-format json-render-diagnostics to nextest or --message-format json-render-diagnostics to cargo";
@@ -66,7 +67,7 @@ pub(crate) fn verify(state: &Path, messages: &Path, output: &Path) -> Result<()>
 
     if !failures.is_empty() {
         for failure in &failures {
-            eprintln!("crane-cargo guard: {failure}");
+            report(failure);
         }
 
         bail!(
@@ -76,11 +77,11 @@ pub(crate) fn verify(state: &Path, messages: &Path, output: &Path) -> Result<()>
     }
 
     File::create(output).with_context(|| format!("cannot create {}", output.display()))?;
-    eprintln!(
-        "crane-cargo guard: checked {} local units, {} fresh",
+    report(&format!(
+        "checked {} local units, {} fresh",
         local_units.len(),
         local_units.iter().filter(|artifact| artifact.fresh).count()
-    );
+    ));
 
     Ok(())
 }

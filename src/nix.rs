@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -52,7 +51,8 @@ fn remember_valid(
 }
 
 impl Derivation {
-    fn installable(&self) -> String {
+    /// The argument that names every output of the derivation to nix.
+    pub(crate) fn installable(&self) -> String {
         format!("{}^*", self.as_str())
     }
 
@@ -65,10 +65,7 @@ impl Derivation {
     /// Whether every output of the derivation is in the store, asked of `nix`
     /// every time, without the remembered answers.
     pub(crate) fn outputs_valid_now(&self) -> bool {
-        // Without substituters `nix` answers from the local store alone; with them
-        // it asks every binary cache about an output that is not built.
-        Command::new("nix")
-            .args(["path-info", "--option", "substituters", ""])
+        without_substituters("path-info")
             .arg(self.installable())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -81,6 +78,16 @@ impl Derivation {
     pub(crate) fn exists(&self) -> bool {
         Path::new(self.as_str()).is_file()
     }
+}
+
+/// The command `nix <subcommand>` that asks the local store alone.
+pub(crate) fn without_substituters(subcommand: &str) -> Command {
+    let mut command = Command::new("nix");
+
+    // With substituters nix asks every binary cache about what is not in the store.
+    command.args([subcommand, "--option", "substituters", ""]);
+
+    command
 }
 
 /// What `plan` answers for a request.
@@ -110,19 +117,6 @@ impl Plan {
             tree_base: None,
         }
     }
-}
-
-/// Whether a build leaves a link to its output.
-pub(crate) enum OutLink {
-    None,
-    Root(PathBuf),
-}
-
-/// Whether a build uses the existing output or compares a rebuild with it.
-#[derive(Clone, Copy)]
-pub(crate) enum Mode {
-    Build,
-    Rebuild,
 }
 
 /// One evaluation of the plan: the flake attribute, the `--apply` expression
@@ -382,37 +376,6 @@ fn unevaluated(dir: &Path, stderr: &[u8]) -> String {
         ),
         None => flake,
     }
-}
-
-/// Builds the derivations with live logs and returns their output paths.
-pub(crate) fn build(
-    derivations: &[Derivation],
-    mode: Mode,
-    out_link: &OutLink,
-) -> Result<Vec<PathBuf>> {
-    let mut command = Command::new("nix");
-    command.args(["build", "-L", "--print-out-paths"]);
-
-    if matches!(mode, Mode::Rebuild) {
-        command.arg("--rebuild");
-    }
-
-    match out_link {
-        OutLink::None => command.arg("--no-link"),
-        OutLink::Root(link) => {
-            if let Some(parent) = link.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("cannot create {}", parent.display()))?;
-            }
-
-            command.arg("--out-link").arg(link)
-        }
-    };
-
-    let paths =
-        process::stdout_live(command.args(derivations.iter().map(Derivation::installable)))?;
-
-    Ok(process::text(&paths).lines().map(PathBuf::from).collect())
 }
 
 #[cfg(test)]

@@ -49,7 +49,7 @@ fn a_second_call_on_an_unchanged_tree_uses_the_recorded_plan_and_writes_nothing(
     let repo = checked_and_marked();
     let written = fs::read(plans_file(&repo)).expect("read the recorded plans");
 
-    repo.call(&["check"])
+    repo.call_verbose(&["check"])
         .assert_success()
         .assert_contains(USED)
         .assert_contains("cached pass");
@@ -66,15 +66,21 @@ fn an_edit_evaluates_again_and_the_restored_tree_is_recorded_again() {
     let content = plans_json(&repo)["plans"][0]["content"].clone();
 
     repo.add_comment(unique_stamp());
-    repo.call(&["check"]).assert_success().assert_lacks(USED);
+    repo.call_verbose(&["check"])
+        .assert_success()
+        .assert_lacks(USED);
     fs::write(&file, original).expect("restore file");
-    repo.call(&["check"]).assert_success().assert_lacks(USED);
+    repo.call_verbose(&["check"])
+        .assert_success()
+        .assert_lacks(USED);
 
     assert_eq!(plans_json(&repo)["plans"][0]["content"], content);
 
     mark_recorded_plans(&repo, MARKER);
 
-    repo.call(&["check"]).assert_success().assert_contains(USED);
+    repo.call_verbose(&["check"])
+        .assert_success()
+        .assert_contains(USED);
 }
 
 #[test]
@@ -85,7 +91,9 @@ fn a_recorded_plan_naming_a_missing_derivation_is_evaluated_again() {
 
     change_recorded_plans(&repo, |plan| plan["runs"][0] = missing.as_str().into());
 
-    repo.call(&["check"]).assert_success().assert_lacks(USED);
+    repo.call_verbose(&["check"])
+        .assert_success()
+        .assert_lacks(USED);
 
     let text = plans_json(&repo).to_string();
 
@@ -97,10 +105,10 @@ fn a_recorded_plan_naming_a_missing_derivation_is_evaluated_again() {
 fn evaluate_replaces_the_recorded_plan_and_rerun_alone_uses_it() {
     let repo = checked_and_marked();
 
-    repo.call(&["check", "--rerun"])
+    repo.call_verbose(&["check", "--rerun"])
         .assert_success()
         .assert_contains(USED);
-    repo.call(&["check", "--evaluate"])
+    repo.call_verbose(&["check", "--evaluate"])
         .assert_success()
         .assert_lacks(USED);
 
@@ -124,7 +132,7 @@ fn an_untracked_source_file_is_refused_after_a_recorded_call() {
 
     assert!(plans_json(&repo).to_string().contains(MARKER));
 
-    repo.call(&["check", "--add-untracked"])
+    repo.call_verbose(&["check", "--add-untracked"])
         .assert_success()
         .assert_lacks(USED);
 }
@@ -139,7 +147,7 @@ fn a_second_call_on_a_dirty_tree_uses_the_recorded_plan_with_one_base_note() {
     repo.call(&["test", "-p", "leaf"]).assert_success();
     mark_recorded_plans(&repo, MARKER);
 
-    let outcome = repo.call(&["test", "-p", "leaf"]);
+    let outcome = repo.call_verbose(&["test", "-p", "leaf"]);
 
     outcome
         .assert_success()
@@ -161,7 +169,9 @@ fn a_garbled_file_or_one_with_another_header_is_replaced() {
     for text in [foreign.to_string(), "not a record".to_owned()] {
         fs::write(&file, text).expect("write the recorded plans");
 
-        repo.call(&["check"]).assert_success().assert_lacks(USED);
+        repo.call_verbose(&["check"])
+            .assert_success()
+            .assert_lacks(USED);
 
         let replaced = plans_json(&repo);
 
@@ -211,13 +221,13 @@ fn git_index_file_naming_the_default_index_uses_the_recorded_plan() {
     let index = repo.root().join(".git/index");
     let other = repo.root().join(".git/other-index");
 
-    repo.call_with_index(&index, &["check"])
+    repo.call_with_index(&index, &["check", "-v"])
         .assert_success()
         .assert_contains(USED);
 
     fs::copy(&index, &other).expect("copy the index");
 
-    repo.call_with_index(&other, &["check"])
+    repo.call_with_index(&other, &["check", "-v"])
         .assert_success()
         .assert_lacks(USED);
 }
@@ -254,7 +264,9 @@ fn a_plan_planted_in_the_git_directory_is_ignored() {
     plan["notes"] = vec![MARKER].into();
     plant(&repo, "plans", &planted);
 
-    repo.call(&["check"]).assert_success().assert_lacks(USED);
+    repo.call_verbose(&["check"])
+        .assert_success()
+        .assert_lacks(USED);
 
     assert_eq!(
         plans_json(&repo)["plans"][0]["plan"],
@@ -281,7 +293,7 @@ fn a_base_record_planted_in_the_git_directory_is_ignored() {
     repo.add_comment(unique_stamp());
     plant(&repo, TEST_BUILD, &planted);
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&head)
         .assert_lacks(&format!("the workspace base at {}", short(&older)));

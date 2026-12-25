@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use walkdir::{Error, WalkDir};
 
+use super::report::report;
 use super::state::State;
 
 /// Compares the run's source tree with the base's and writes the state file into `state_dir`.
@@ -20,13 +21,13 @@ use super::state::State;
 pub(crate) fn record(source: &Path, base_source: &Path, state_dir: &Path) -> Result<()> {
     let state = State::from_trees(source, base_source)?;
 
-    eprintln!(
-        "crane-cargo guard: recorded {} changed, {} new, {} deleted paths, {} symlink changes",
+    report(&format!(
+        "recorded {} changed, {} new, {} deleted paths, {} symlink changes",
         state.changed.len(),
         state.new.len(),
         state.deleted.len(),
         state.symlinks.len()
-    );
+    ));
 
     state.write(state_dir)
 }

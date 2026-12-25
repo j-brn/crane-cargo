@@ -2,20 +2,24 @@
 //! it keeps as the recorded base.
 
 use std::path::Path;
-use std::{fs, io, slice};
+use std::{fs, io, mem};
 
 use anyhow::Result;
 
 use crate::base_candidates::{self, Candidate, Search};
 use crate::derivation::Derivation;
-use crate::nix::{self, Mode, OutLink, Plan};
+use crate::nix::Plan;
+use crate::nix_build;
 use crate::recorded_base::BaseFiles;
 use crate::request::{Base, Subcommand};
+use crate::terminal;
 use crate::working_tree::{Commit, WorkingTree};
 
 /// The plan a call runs and what it keeps as its recorded base.
 pub(crate) struct Chosen {
     pub(crate) plan: Plan,
+    /// Why the base of `--base <rev>` is not used.
+    pub(crate) warning: Option<String>,
     keep: Keep,
 }
 
@@ -45,13 +49,14 @@ enum Keep {
 pub(crate) fn without(evaluate: impl FnOnce(Option<&Base>) -> Result<Plan>) -> Result<Chosen> {
     Ok(Chosen {
         plan: evaluate(None)?,
+        warning: None,
         keep: Keep::Nothing,
     })
 }
 
-/// The plan on the workspace base of `--base <rev>`, or without one and with
-/// a note when that plan cannot be evaluated. The base is recorded when the
-/// revision is `HEAD`.
+/// The plan on the workspace base of `--base <rev>`, or on the dependency base
+/// and with a warning when that base cannot be used. The base is recorded when
+/// the revision is `HEAD`.
 ///
 /// # Errors
 ///
@@ -65,20 +70,20 @@ pub(crate) fn explicit(
 ) -> Result<Chosen> {
     let base =
         base_candidates::with_proposal(base.clone(), files.read().derivation_at(&base.revision));
-    let plan = match evaluate(Some(&base)) {
-        Ok(plan) => plan,
-        Err(error) => {
-            let mut plan = evaluate(None)?;
+    let (plan, warning) = match evaluate(Some(&base)) {
+        Ok(plan) if plan.workspace_base => (plan, None),
+        Ok(mut plan) => {
+            let reasons = mem::take(&mut plan.notes).join("; ");
 
-            plan.notes.insert(
-                0,
-                format!(
-                    "the workspace base is unavailable ({}); using the dependency base",
-                    base_candidates::last_line(&error)
-                ),
-            );
-            plan
+            (plan, Some(reasons))
         }
+        Err(error) => (
+            evaluate(None)?,
+            Some(format!(
+                "the workspace base is unavailable ({}); using the dependency base",
+                base_candidates::last_line(&error)
+            )),
+        ),
     };
     let keep = match tree.head()? {
         Some(head) if plan.workspace_base && head == base.revision => {
@@ -87,7 +92,11 @@ pub(crate) fn explicit(
         Some(_) | None => Keep::Nothing,
     };
 
-    Ok(Chosen { plan, keep })
+    Ok(Chosen {
+        plan,
+        warning,
+        keep,
+    })
 }
 
 /// The plan on a workspace base the call picks itself. A clean tree runs
@@ -138,6 +147,7 @@ fn on_clean_tree(
 
     Ok(Chosen {
         plan,
+        warning: None,
         keep: Keep::TreeBase {
             files: search.files,
             head,
@@ -181,6 +191,7 @@ fn on_dirty_tree(
 
             Ok(Chosen {
                 plan,
+                warning: None,
                 keep: Keep::Nothing,
             })
         }
@@ -192,17 +203,8 @@ fn unlink(link: &Path) {
     if let Err(error) = fs::remove_file(link)
         && error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("warning: cannot remove {}: {error}", link.display());
+        terminal::warning(&format!("cannot remove {}: {error}", link.display()));
     }
-}
-
-fn build(derivation: &Derivation, link: &Path) -> Result<()> {
-    nix::build(
-        slice::from_ref(derivation),
-        Mode::Build,
-        &OutLink::Root(link.to_owned()),
-    )
-    .map(drop)
 }
 
 impl Chosen {
@@ -215,6 +217,7 @@ impl Chosen {
     ) -> Self {
         Self {
             plan,
+            warning: None,
             keep: Keep::Picked {
                 files,
                 revision,
@@ -248,7 +251,7 @@ impl Chosen {
         ));
         let chosen = match (&self.keep, &self.plan.artifacts) {
             (Keep::Explicit { files, head }, Some(artifacts)) => {
-                build(artifacts, files.link())?;
+                nix_build::build_base(artifacts, files.link())?;
                 files.keep(head, artifacts);
                 unlink(&link);
 
@@ -266,19 +269,23 @@ impl Chosen {
                     "built"
                 };
 
-                if build(artifacts, files.link()).is_ok() {
+                let Err(error) = nix_build::build_base(artifacts, files.link()) else {
                     files.keep(revision, artifacts);
-                    eprintln!("note: {action} the workspace base at {}", revision.short());
+                    terminal::note(&format!(
+                        "{action} the workspace base at {}",
+                        revision.short()
+                    ));
                     unlink(&link);
 
                     return Ok(self);
-                }
+                };
 
                 files.mark_failed(revision);
-                eprintln!(
-                    "note: no workspace base: building it at {} failed",
+                nix_build::print_unexplained(&error);
+                terminal::warning(&format!(
+                    "building the workspace base at {} failed; going on without one",
                     revision.short()
-                );
+                ));
 
                 self.without_base(evaluate)?
             }
@@ -287,7 +294,7 @@ impl Chosen {
         };
 
         if let Some(artifacts) = &chosen.plan.artifacts {
-            build(artifacts, &link)?;
+            nix_build::build_base(artifacts, &link)?;
         }
 
         chosen.keep_tree_base();
@@ -310,6 +317,7 @@ impl Chosen {
 
         Ok(Self {
             plan: evaluate(None)?,
+            warning: None,
             keep,
         })
     }
@@ -327,9 +335,12 @@ impl Chosen {
             return;
         }
 
-        match build(derivation, files.link()) {
+        match nix_build::build_base(derivation, files.link()) {
             Ok(()) => files.keep(head, derivation),
-            Err(error) => eprintln!("warning: cannot link the workspace base: {error:#}"),
+            Err(error) => {
+                nix_build::print_unexplained(&error);
+                terminal::warning(&format!("cannot link the workspace base: {error:#}"));
+            }
         }
     }
 }

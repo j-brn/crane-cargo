@@ -37,10 +37,15 @@ impl Derivation {
 
     /// The name of the derivation, without hash and `.drv`.
     pub(crate) fn name(&self) -> &str {
-        self.file_name()
-            .get(STORE_HASH_LEN + 1..)
+        Self::name_in(&self.0)
             .and_then(|rest| rest.strip_suffix(".drv"))
             .expect("a derivation path ends in -<name>.drv")
+    }
+
+    /// What follows the hash in the store path `path`: the name of an output, or
+    /// `<name>.drv`.
+    pub(crate) fn name_in(path: &str) -> Option<&str> {
+        path.strip_prefix(STORE_DIR)?.get(STORE_HASH_LEN + 1..)
     }
 }
 

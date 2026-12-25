@@ -22,10 +22,12 @@
 - `build` leaves no rlibs, fingerprints or test binaries in `target/`, so a native cargo run afterwards starts cold.
 - A dev-profile binary that `build` installs keeps its debug info, whose source paths point into the build sandbox. It also keeps references to the Rust toolchain and the vendored sources in the store, and it is about three times larger than a stripped one. A release binary is stripped and has those references removed.
 - Ctrl-C during a copy can leave a `.crane-cargo-*` file in `target/<profile>/`, or a `.doc.new`, `.llvm-cov.new` or `.tarpaulin.new` directory in `target/`.
-- A cached `check` or `clippy` pass does not replay its warnings.
+- A cached call prints the output of the build that filled the store again, warnings and times included.
+- Paths in the output are those of the sandbox, such as `/build/source/crates/x`, where cargo names the caller's directory.
+- The output of a hook that runs right after cargo is printed as if it were cargo's.
 - `build -p x`, `clippy -p x` and `check` compile again each dependency whose features differ from the dependency base. For `check` that also holds in a member directory.
 - `llvm-cov` and `tarpaulin` compile the dependencies on every new run.
-- A missed `--fail-under-*` threshold fails the call and leaves no reports; the summary is in the build log.
+- A missed `--fail-under-*` threshold fails the call and leaves no reports. The summary is printed, and Nix's message repeats its last lines.
 - `llvm-cov nextest` runs in the dev and release profiles only.
 
 ## `test` selection

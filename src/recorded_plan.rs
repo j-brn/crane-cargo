@@ -13,6 +13,7 @@ use crate::derivation::Derivation;
 use crate::nix::{self, Evaluation, Plan};
 use crate::record_file;
 use crate::recorded_base::BaseKind;
+use crate::terminal;
 use crate::tree_bases::{TreeBase, TreeBases};
 use crate::working_tree::{Content, FlakeDir, WorkingTree};
 
@@ -297,7 +298,7 @@ impl RecordedPlans {
         file.plans.truncate(LIMIT);
 
         if let Err(error) = record_file::replace(self.file.as_deref(), &file) {
-            eprintln!("warning: cannot record the plan: {error:#}");
+            terminal::warning(&format!("cannot record the plan: {error:#}"));
         }
     }
 }

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::derivation::Derivation;
 use crate::record_file;
 use crate::request::Subcommand;
+use crate::terminal;
 use crate::working_tree::{Commit, WorkingTree};
 
 /// The kind of workspace base a subcommand inherits.
@@ -208,7 +209,7 @@ impl BaseFiles {
 
     fn write(&self, record: &BaseRecord) {
         if let Err(error) = record_file::replace(self.file.as_deref(), record) {
-            eprintln!("warning: cannot record the workspace base: {error:#}");
+            terminal::warning(&format!("cannot record the workspace base: {error:#}"));
         }
     }
 }

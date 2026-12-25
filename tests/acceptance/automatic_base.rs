@@ -5,8 +5,8 @@ use std::fs;
 use serde_json::Value;
 
 use crate::support::{
-    Outcome, Repo, TEST_BUILD, call_in, git, git_dir_file, plant_stale_link, record_file,
-    record_json, short, tool, unique_stamp,
+    Repo, TEST_BUILD, call_in, git, git_dir_file, plant_stale_link, record_file, record_json,
+    short, tool, unique_stamp,
 };
 
 const CLIPPY: &str = "clippy-dev-base";
@@ -69,7 +69,7 @@ fn commit_an_edit(repo: &Repo) -> String {
 fn committed_after_a_dirty_call(repo: &Repo) -> (String, String) {
     let recorded = repo.head();
     repo.add_comment(unique_stamp());
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&recorded);
     repo.commit_all("edit");
@@ -79,13 +79,6 @@ fn committed_after_a_dirty_call(repo: &Repo) -> (String, String) {
 
 fn using(revision: &str) -> String {
     format!("using the workspace base at {}", short(revision))
-}
-
-fn built_a_test_build(outcome: &Outcome) -> bool {
-    outcome
-        .all()
-        .lines()
-        .any(|line| line.contains("building '") && line.contains("-test-build"))
 }
 
 #[test]
@@ -104,7 +97,7 @@ fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
         ],
     );
 
-    repo.call(&["test"])
+    repo.call_verbose(&["test"])
         .assert_success()
         .assert_contains("cached pass")
         .assert_lacks("workspace base");
@@ -125,13 +118,13 @@ fn a_clean_build_after_a_clean_test_uses_the_base_at_head() {
     let head = repo.head();
     repo.call(&["test"]).assert_success();
 
-    let outcome = repo.call(&["build"]);
+    let outcome = repo.call_verbose(&["build"]);
 
     outcome
         .assert_success()
         .assert_contains(&using(&head))
         .assert_lacks("Compiling leaf");
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
     assert!(repo.path("target/debug/app").is_file());
 }
 
@@ -148,14 +141,14 @@ fn only_an_explicit_base_at_head_is_recorded_and_it_clears_the_failure() {
     fs::write(&file, &failed).expect("write the record");
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "--base", "HEAD~1", "-p", "leaf"])
+    repo.call_verbose(&["test", "--base", "HEAD~1", "-p", "leaf"])
         .assert_success()
         .assert_used_the_base()
         .assert_guarded();
 
     assert_eq!(fs::read_to_string(&file).ok(), Some(failed));
 
-    repo.call(&["test", "--base", "HEAD", "-p", "leaf"])
+    repo.call_verbose(&["test", "--base", "HEAD", "-p", "leaf"])
         .assert_success()
         .assert_used_the_base()
         .assert_guarded();
@@ -174,14 +167,14 @@ fn an_edit_after_a_clean_call_uses_the_recorded_base() {
     let head = repo.head();
     repo.add_comment(unique_stamp());
 
-    let outcome = repo.call(&["test"]);
+    let outcome = repo.call_verbose(&["test"]);
 
     outcome
         .assert_success()
         .assert_contains(&using(&head))
         .assert_guarded();
     assert_eq!(outcome.base_notes(), 1, "{}", outcome.all());
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
 }
 
 #[test]
@@ -190,13 +183,13 @@ fn a_committed_edit_runs_the_checks_build_at_head() {
     let repo = Repo::new();
     let head = repo.head();
     repo.add_comment(unique_stamp());
-    repo.call(&["test"])
+    repo.call_verbose(&["test"])
         .assert_success()
         .assert_automatic_base(&head);
     repo.commit_all("edit");
     let run = check(&repo, "nextest");
 
-    repo.call(&["test"])
+    repo.call_verbose(&["test"])
         .assert_success()
         .assert_contains(&format!("building '{run}'"))
         .assert_lacks("workspace base");
@@ -224,7 +217,7 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
         repo.add_comment(unique_stamp());
         repo.commit_all("edit");
 
-        let outcome = repo.call(&["test"]);
+        let outcome = repo.call_verbose(&["test"]);
 
         outcome
             .assert_success()
@@ -240,7 +233,7 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
     fs::write(&file, rejected.to_string()).expect("write the record");
     commit_an_edit(&repo);
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains("no workspace base: ")
         .assert_lacks("crane-cargo guard: checked");
@@ -253,7 +246,7 @@ fn a_dirty_first_call_builds_the_base_at_head_and_records_it() {
     let head = repo.head();
     repo.add_comment(unique_stamp());
 
-    let outcome = repo.call(&["test", "-p", "leaf"]);
+    let outcome = repo.call_verbose(&["test", "-p", "leaf"]);
 
     outcome
         .assert_success()
@@ -275,7 +268,7 @@ fn base_none_leaves_the_record_and_the_link_alone() {
     repo.add_comment(unique_stamp());
     repo.commit_all("edit");
 
-    repo.call(&["test", "--base", "none"])
+    repo.call_verbose(&["test", "--base", "none"])
         .assert_success()
         .assert_lacks("workspace base")
         .assert_lacks("crane-cargo guard: checked");
@@ -305,27 +298,30 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
             "bases: (bases { subcommand = \"clippy\"; profile = \"dev\"; }).drvPath",
         ],
     );
-    let building_the_base = format!("building '{base}'");
+    let warning = format!(
+        "warning: building the workspace base at {} failed; going on without one",
+        short(&head)
+    );
     repo.add_comment(unique_stamp());
 
     let failed = repo.call(&["clippy"]);
 
-    failed
-        .assert_failure()
-        .assert_contains(&format!(
-            "no workspace base: building it at {} failed",
-            short(&head)
-        ))
-        .assert_contains(&building_the_base);
-    assert_eq!(failed.base_notes(), 1, "{}", failed.all());
+    failed.assert_failure();
+    assert_eq!(failed.base_notes(), 0, "{}", failed.all());
+    assert_eq!(
+        failed.all().matches(&warning).count(),
+        1,
+        "{}",
+        failed.all()
+    );
     assert_eq!(record_json(&repo, CLIPPY)["failed"], head.as_str());
 
-    let skipped = repo.call(&["clippy"]);
+    let skipped = repo.call_verbose(&["clippy"]);
 
     skipped
         .assert_failure()
         .assert_contains("no workspace base:")
-        .assert_lacks(&building_the_base);
+        .assert_lacks(&format!("building '{base}'"));
     assert_eq!(skipped.base_notes(), 1, "{}", skipped.all());
 }
 
@@ -343,7 +339,7 @@ fn a_base_recorded_on_another_branch_is_not_used() {
     git(repo.root(), &["checkout", "--quiet", "-"]);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&head)
         .assert_lacks(&format!("the workspace base at {}", short(&side)))
@@ -360,7 +356,7 @@ fn an_edited_flake_runs_without_evaluating_a_workspace_base() {
     text.push_str(&format!("# edit {}\n", unique_stamp()));
     fs::write(&flake, text).expect("write the flake");
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains(&format!(
             "no workspace base: flake.nix or flake.lock differ from {}",
@@ -379,7 +375,7 @@ fn a_clean_tree_with_added_untracked_files_takes_the_dirty_path() {
     let file = repo.path("crates/leaf/src/unlisted.rs");
     fs::write(file, format!("// {}\n", unique_stamp())).expect("write file");
 
-    repo.call(&["test", "--add-untracked", "-p", "leaf"])
+    repo.call_verbose(&["test", "--add-untracked", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&head);
 }
@@ -406,7 +402,7 @@ fn a_base_on_other_dependencies_is_not_used() {
     let repo = Repo::new();
     depend_on_leaf_in_generated(&repo);
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains("no workspace base:")
         .assert_contains("other dependencies");
@@ -419,7 +415,7 @@ fn a_package_after_an_edit_to_another_member_reuses_the_workspace_build() {
     repo.call(&["test"]).assert_success();
     repo.add_comment_to("crates/generated/src/lib.rs", unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_guarded()
         .assert_contains("increments")
@@ -458,7 +454,7 @@ fn a_call_that_links_a_base_removes_the_stale_artifacts_link() {
     let link = plant_stale_link(&repo, "test-dev-artifacts");
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&head);
 
@@ -466,7 +462,7 @@ fn a_call_that_links_a_base_removes_the_stale_artifacts_link() {
 
     let link = plant_stale_link(&repo, "test-dev-artifacts");
 
-    repo.call(&["test", "--base", "HEAD", "-p", "leaf"])
+    repo.call_verbose(&["test", "--base", "HEAD", "-p", "leaf"])
         .assert_success()
         .assert_used_the_base();
 
@@ -481,13 +477,13 @@ fn a_dirty_call_prefers_a_built_base_at_head_to_the_recorded_one() {
     build_test_base(&repo, &head);
     repo.add_comment(unique_stamp());
 
-    let outcome = repo.call(&["test", "-p", "leaf"]);
+    let outcome = repo.call_verbose(&["test", "-p", "leaf"]);
 
     outcome
         .assert_success()
         .assert_contains(&using(&head))
         .assert_guarded();
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
 }
 
 #[test]
@@ -497,15 +493,15 @@ fn a_dirty_call_does_not_build_a_base_at_head_over_the_recorded_one() {
     let (recorded, head) = committed_after_a_dirty_call(&repo);
     repo.add_comment(unique_stamp());
 
-    let outcome = repo.call(&["test", "-p", "leaf"]);
+    let outcome = repo.call_verbose(&["test", "-p", "leaf"]);
 
     outcome.assert_success().assert_contains(&using(&recorded));
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
 
     build_test_base(&repo, &head);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains(&using(&head));
 }
@@ -520,20 +516,20 @@ fn a_new_worktree_uses_the_base_of_another_and_a_clean_test_runs_the_check() {
     commit_an_edit(&worktree);
     worktree.add_comment(unique_stamp());
 
-    let outcome = worktree.call(&["test", "-p", "leaf"]);
+    let outcome = worktree.call_verbose(&["test", "-p", "leaf"]);
 
     outcome
         .assert_success()
         .assert_contains(&using(&recorded))
         .assert_guarded();
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
 
     let worktree = repo.worktree("clean");
     commit_an_edit(&worktree);
     let run = check(&worktree, "nextest");
 
     worktree
-        .call(&["test"])
+        .call_verbose(&["test"])
         .assert_success()
         .assert_contains(&format!("building '{run}'"))
         .assert_lacks("workspace base");
@@ -558,7 +554,7 @@ fn a_worktree_keeps_its_own_record_and_the_main_one_finds_its_base() {
     commit_an_edit(&repo);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains(&using(&recorded));
     assert_eq!(
@@ -582,10 +578,10 @@ fn a_nearer_base_on_another_lock_file_does_not_hide_a_farther_one() {
     git(worktree.root(), &["revert", "--no-edit", "HEAD"]);
     worktree.add_comment(unique_stamp());
 
-    let outcome = worktree.call(&["test", "-p", "leaf"]);
+    let outcome = worktree.call_verbose(&["test", "-p", "leaf"]);
 
     outcome.assert_success().assert_contains(&using(&recorded));
-    assert!(!built_a_test_build(&outcome), "{}", outcome.all());
+    assert!(!outcome.built("-test-build"), "{}", outcome.all());
 }
 
 #[test]
@@ -598,7 +594,7 @@ fn a_base_another_worktree_recorded_on_another_branch_is_not_used() {
     let head = commit_an_edit(&repo);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_automatic_base(&head)
         .assert_lacks(&format!("the workspace base at {}", short(&side)));
@@ -616,7 +612,7 @@ fn a_base_at_head_that_failed_and_is_built_now_is_used() {
     build_test_base(&repo, &head);
     repo.add_comment(unique_stamp());
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains(&using(&head));
 }
@@ -630,7 +626,7 @@ fn only_a_clean_call_with_arguments_keeps_the_older_base_after_a_commit() {
     repo.call(&["clippy"]).assert_success();
     let head = commit_an_edit(&repo);
 
-    repo.call(&["test", "-p", "leaf"])
+    repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains(&using(&recorded));
 
@@ -640,7 +636,7 @@ fn only_a_clean_call_with_arguments_keeps_the_older_base_after_a_commit() {
     ] {
         let run = check(&repo, check_name);
 
-        repo.call(&[subcommand])
+        repo.call_verbose(&[subcommand])
             .assert_success()
             .assert_contains(&format!("building '{run}'"))
             .assert_lacks("workspace base");

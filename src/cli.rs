@@ -1,9 +1,10 @@
 //! Command-line definitions of `crane-cargo`.
 
 use std::ffi::OsStr;
+use std::iter;
 use std::path::PathBuf;
 
-use clap::{Command, CommandFactory, Parser};
+use clap::{ArgAction, Command, CommandFactory, Parser};
 
 use crate::after_run::{llvm_cov_reports, tarpaulin_reports};
 use crate::request::Subcommand;
@@ -65,6 +66,9 @@ pub(crate) struct CallArgs {
     /// Evaluate the plan again instead of reusing a recorded one
     #[arg(long, overrides_with = "evaluate")]
     evaluate: bool,
+    /// Print the whole output, nix's included; -vv also passes -vv to cargo
+    #[arg(short, long, action = ArgAction::Count)]
+    verbose: u8,
     /// Arguments for cargo; the options must come before the first one.
     #[arg(allow_hyphen_values = true, value_name = "ARGS")]
     args: Vec<String>,
@@ -81,7 +85,10 @@ impl CallArgs {
             evaluate: self.evaluate,
             ..OwnFlags::default()
         };
-        let tail = self.args.into_iter().chain(separator).chain(self.rest);
+        let tail = iter::repeat_n("-v".to_owned(), self.verbose.into())
+            .chain(self.args)
+            .chain(separator)
+            .chain(self.rest);
 
         (own, tail.collect())
     }
@@ -400,6 +407,7 @@ mod tests {
             "--rerun",
             "--add-untracked",
             "--evaluate",
+            "--verbose",
             "-p",
             "x",
         ]);
@@ -415,7 +423,32 @@ mod tests {
                 evaluate: true,
             }
         );
-        assert_eq!(tail, ["-p", "x"]);
+        assert_eq!(tail, ["-v", "-p", "x"]);
+    }
+
+    #[test]
+    fn verbose_goes_on_as_often_as_it_is_given() {
+        for (args, tail) in [
+            (&["-v"][..], &["-v"][..]),
+            (&["-vv"], &["-v", "-v"]),
+            (&["-v", "--verbose", "x"], &["-v", "-v", "x"]),
+            (&["-v", "-p", "x", "-v"], &["-v", "-p", "x", "-v"]),
+            (&["-vp", "x"], &["-vp", "x"]),
+            (&["--", "-v"], &["--", "-v"]),
+        ] {
+            let argv: Vec<&str> = ["crane-cargo", "build"]
+                .iter()
+                .chain(args)
+                .copied()
+                .collect();
+
+            assert_eq!(split(&argv).2, tail, "{args:?}");
+        }
+
+        let (_, own, tail) = split(&["crane-cargo", "test", "-v", "--rerun"]);
+
+        assert!(own.rerun);
+        assert_eq!(tail, ["-v"]);
     }
 
     #[test]
@@ -490,27 +523,43 @@ mod tests {
                     "--rerun",
                     "--add-untracked",
                     "--evaluate",
+                    "--verbose",
                 ][..],
             ),
             (
                 Subcommand::Build,
-                &["--base", "--add-untracked", "--evaluate"],
+                &["--base", "--add-untracked", "--evaluate", "--verbose"],
             ),
             (
                 Subcommand::Run,
-                &["--base", "--add-untracked", "--evaluate"],
+                &["--base", "--add-untracked", "--evaluate", "--verbose"],
             ),
             (
                 Subcommand::Clippy,
-                &["--base", "--rerun", "--add-untracked", "--evaluate"],
+                &[
+                    "--base",
+                    "--rerun",
+                    "--add-untracked",
+                    "--evaluate",
+                    "--verbose",
+                ],
             ),
             (
                 Subcommand::Check,
-                &["--rerun", "--add-untracked", "--evaluate"],
+                &["--rerun", "--add-untracked", "--evaluate", "--verbose"],
             ),
-            (Subcommand::Doc, &["--add-untracked", "--evaluate"]),
-            (Subcommand::LlvmCov, &["--add-untracked", "--evaluate"]),
-            (Subcommand::Tarpaulin, &["--add-untracked", "--evaluate"]),
+            (
+                Subcommand::Doc,
+                &["--add-untracked", "--evaluate", "--verbose"],
+            ),
+            (
+                Subcommand::LlvmCov,
+                &["--add-untracked", "--evaluate", "--verbose"],
+            ),
+            (
+                Subcommand::Tarpaulin,
+                &["--add-untracked", "--evaluate", "--verbose"],
+            ),
         ] {
             let help = error(&["crane-cargo", subcommand.name(), "--help"]);
 
@@ -520,6 +569,7 @@ mod tests {
                 "--rerun",
                 "--add-untracked",
                 "--evaluate",
+                "--verbose",
             ] {
                 let takes = flags.contains(&flag);
 
@@ -549,7 +599,9 @@ mod tests {
             "tarpaulin",
         ] {
             assert!(
-                split(&["crane-cargo", name, "--evaluate"]).1.evaluate,
+                split(&["crane-cargo", name, "--evaluate", "--verbose"])
+                    .1
+                    .evaluate,
                 "{name}"
             );
             assert!(!split(&["crane-cargo", name]).1.evaluate, "{name}");

@@ -9,7 +9,7 @@ A `cargoToml` path in `commonArgs` makes the dependency base depend on the raw m
 
 ## Choosing a base
 
-`test`, `build`, `run` and `clippy` pick a workspace base themselves and print a note naming it. The command keeps one recorded base per base kind and profile: a record in the [cache directory](command.md#reusing-the-plan), and a link under `crane-cargo/` in the git directory that holds the base in the Nix store. The base kind is `test-build` for `test`, `build` and `run`, and `clippy` for `clippy`. `check` and `doc` always start from the dependency base. `llvm-cov` and `tarpaulin` inherit no compiled artifacts and compile in their own target directory. Each worktree has its own recorded bases, and a call also reads those of the other worktrees.
+`test`, `build`, `run` and `clippy` pick a workspace base themselves. With `-v` they print a note naming it. The command keeps one recorded base per base kind and profile: a record in the [cache directory](command.md#reusing-the-plan), and a link under `crane-cargo/` in the git directory that holds the base in the Nix store. The base kind is `test-build` for `test`, `build` and `run`, and `clippy` for `clippy`. `check` and `doc` always start from the dependency base. `llvm-cov` and `tarpaulin` inherit no compiled artifacts and compile in their own target directory. Each worktree has its own recorded bases, and a call also reads those of the other worktrees.
 
 The records are outside the repository so that a record planted in it is never used. Someone who can write the git directory can still influence a call in other ways, for example through git's configuration. A call only creates and removes the links and never takes a base from one. Without a cache directory, a call reads and writes no record, so none of the recorded bases below is used.
 
@@ -22,13 +22,13 @@ Every other call, and every call on a dirty tree, takes the first of these bases
 3. The recorded bases of the other worktrees, the nearest to `HEAD` first.
 4. On a dirty tree the base at `HEAD`, which the call builds. On a clean tree the plan without a workspace base.
 
-A call evaluates at most five bases from the first three. When none can be used on a dirty tree, the call goes on with the dependency base and the note says why.
+A call evaluates at most five bases from the first three. When none can be used on a dirty tree, the call goes on with the dependency base, and with `-v` a note says why.
 
 A recorded base is usable when its revision is `HEAD` or an ancestor of it and its outputs are still in the Nix store. A base from another branch, or from before a rebase or an amend, is not used. A revision whose `flake.nix` or `flake.lock` differ from the working tree's is skipped without evaluating its flake, so an uncommitted flake edit never has the committed flake evaluated and built. The first three also skip a revision whose `Cargo.lock` differs. A base that fails to build, even for a transient reason, is not built again by later calls until a base at that revision is recorded or another base fails to build. It is still used once it is in the store.
 
 A call records the base it picked in its own worktree. On a clean tree it also records the tree's own base once that is built, for example by `nix flake check` or by `test` without arguments. Until then the recorded base may lag behind `HEAD`.
 
-- `--base <rev>` names the revision and is recorded only when it is `HEAD`. When that base cannot be used, the call falls back to the dependency base with a note.
+- `--base <rev>` names the revision and is recorded only when it is `HEAD`. When that base cannot be used, the call falls back to the dependency base with a warning.
 - `--base none` starts from the dependency base and leaves the recorded base alone.
 
 ## The guard

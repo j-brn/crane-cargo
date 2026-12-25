@@ -2,7 +2,8 @@ use std::slice::Iter;
 
 use anyhow::{Context, Result, bail};
 
-use super::flag::{self, Class, Rejected};
+use super::flag::{self, Class};
+use super::llvm_cov;
 use super::run;
 use super::selection::{self, Selection};
 use crate::cli::own_flag;
@@ -25,21 +26,8 @@ pub(crate) struct Parsed {
     bins: Vec<String>,
     /// The arguments of the program `run` starts.
     pub(crate) program_args: Vec<String>,
-}
-
-/// Rejects `token`, the first cargo argument left after the profile flags, when
-/// it is a cargo-llvm-cov subcommand that does not run the tests.
-fn reject_llvm_cov_subcommand(subcommand: Subcommand, token: &str) -> Result<()> {
-    if subcommand == Subcommand::LlvmCov
-        && ["run", "report", "clean", "show-env", "nextest-archive"].contains(&token)
-    {
-        bail!(Rejected::new(
-            token,
-            "llvm-cov runs the tests and writes the reports itself, so only test and nextest can come first"
-        ));
-    }
-
-    Ok(())
+    /// Whether the arguments ask for the whole output.
+    pub(crate) verbose: bool,
 }
 
 fn take_value(
@@ -65,6 +53,19 @@ fn take_value(
     Ok(Some(next.clone()))
 }
 
+/// How often `token` asks for the whole output: once for `--verbose`, and once
+/// for each `v` of `-v` or `-vv`.
+fn verbosity(token: &str) -> usize {
+    if token == "--verbose" {
+        return 1;
+    }
+
+    token
+        .strip_prefix('-')
+        .filter(|short| short.bytes().all(|byte| byte == b'v'))
+        .map_or(0, str::len)
+}
+
 /// Whether `args`, the arguments after a literal `--`, hold one that is neither
 /// a flag nor the value of a flag, such as a test name.
 fn has_positional(subcommand: Subcommand, args: &[String]) -> bool {
@@ -87,7 +88,8 @@ impl Parsed {
     /// Sorts the cargo arguments, which follow the own flags. Everything from a
     /// literal `--` on belongs to the cargo tool. For `run`, the program's
     /// arguments start instead at the first positional argument or after a
-    /// literal `--`.
+    /// literal `--`. `-v` and `--verbose` are taken out, and two or more of
+    /// them become one `-vv`.
     ///
     /// # Errors
     ///
@@ -95,7 +97,7 @@ impl Parsed {
     /// subcommand does not take, a flag without its value or with one it does
     /// not take, and an invalid profile. A rejected flag, a cargo-llvm-cov
     /// subcommand that runs no tests and, for `run`, a flag `run` reads unlike
-    /// `build` fail with [`Rejected`].
+    /// `build` fail with [`flag::Rejected`].
     pub(crate) fn parse(subcommand: Subcommand, args: &[String]) -> Result<Self> {
         let mut parsed = Self {
             profile: String::new(),
@@ -110,8 +112,10 @@ impl Parsed {
             has_no_tests: false,
             bins: Vec::new(),
             program_args: Vec::new(),
+            verbose: false,
         };
         let mut tokens = args.iter();
+        let mut verbose_count = 0;
 
         while let Some(token) = tokens.next() {
             if subcommand == Subcommand::Run
@@ -129,50 +133,69 @@ impl Parsed {
                 break;
             }
 
-            let (name, attached) = flag::split(subcommand, token);
-
-            if subcommand == Subcommand::Run {
-                run::reject_unlike_build(
-                    token,
-                    name,
-                    attached,
-                    tokens.as_slice().first(),
-                    parsed.packages(),
-                )?;
+            match verbosity(token) {
+                0 => parsed.read_argument(token, &mut tokens)?,
+                count => verbose_count += count,
             }
-
-            match own_flag(subcommand, name) {
-                Some(true) => bail!("{name} must come before the first cargo argument"),
-                Some(false) => bail!("{} does not take {name}", subcommand.name()),
-                None => {}
-            }
-
-            let class = Class::from_flag(subcommand, name)?;
-
-            if parsed.cargo_args.is_empty()
-                && matches!(class, Class::Other)
-                && !token.starts_with('-')
-            {
-                reject_llvm_cov_subcommand(subcommand, token)?;
-            }
-
-            if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
-                bail!("{name} does not take a value");
-            }
-
-            let mut raw = vec![token.clone()];
-            let value = take_value(class, name, attached, &mut tokens, &mut raw)?;
-
-            parsed.has_no_tests |= name == "--no-tests";
-
-            if name == "--bin" {
-                parsed.bins.extend(value.clone());
-            }
-
-            parsed.apply(token, class, value, raw);
         }
 
+        if verbose_count > 1 {
+            Class::from_flag(subcommand, "-vv")?;
+            selection::insert_before_separator(&mut parsed.cargo_args, vec!["-vv".to_owned()]);
+        }
+
+        parsed.verbose = verbose_count > 0;
         parsed.finish()
+    }
+
+    /// Reads `token`, a flag for cargo or a positional argument, and takes the
+    /// value of a flag from `tokens`.
+    fn read_argument(&mut self, token: &str, tokens: &mut Iter<'_, String>) -> Result<()> {
+        let subcommand = self.subcommand;
+        let (name, attached) = flag::split(subcommand, token);
+
+        if subcommand == Subcommand::Run {
+            run::reject_unlike_build(
+                token,
+                name,
+                attached,
+                tokens.as_slice().first(),
+                self.packages(),
+            )?;
+        }
+
+        match own_flag(subcommand, name) {
+            Some(true) => bail!("{name} must come before the first cargo argument"),
+            Some(false) => bail!("{} does not take {name}", subcommand.name()),
+            None => {}
+        }
+
+        let class = Class::from_flag(subcommand, name)?;
+
+        if subcommand == Subcommand::LlvmCov
+            && self.cargo_args.is_empty()
+            && matches!(class, Class::Other)
+            && !token.starts_with('-')
+        {
+            llvm_cov::reject_other_subcommand(token)?;
+        }
+
+        if attached.is_some() && !class.takes_value() && !matches!(class, Class::Other) {
+            bail!("{name} does not take a value");
+        }
+
+        let mut raw = vec![token.to_owned()];
+        let value = take_value(class, name, attached, tokens, &mut raw)?;
+
+        self.has_no_tests |= name == "--no-tests";
+
+        if name == "--bin" {
+            self.bins.extend(value.clone());
+        }
+
+        self.apply(token, class, value, raw);
+
+        Ok(())
     }
 
     /// The binaries the call names with `--bin`.
@@ -276,7 +299,8 @@ impl Parsed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Parsed, Rejected};
+    use super::Parsed;
+    use crate::cargo_args::Rejected;
     use crate::request::Subcommand;
     use crate::workspace::Binary;
 
@@ -377,6 +401,48 @@ mod tests {
     }
 
     #[test]
+    fn verbose_is_taken_out_at_any_position_and_two_of_them_become_one_flag() {
+        for (subcommand, list, verbose, cargo_args) in [
+            (
+                Subcommand::Build,
+                &["-p", "x", "-v"][..],
+                true,
+                &["-p", "x"][..],
+            ),
+            (
+                Subcommand::Test,
+                &["-p", "x", "--verbose"],
+                true,
+                &["-p", "x"],
+            ),
+            (
+                Subcommand::Build,
+                &["-p", "x", "-vv"],
+                true,
+                &["-p", "x", "-vv"],
+            ),
+            (Subcommand::Build, &["-vv"], true, &["-vv"]),
+            (Subcommand::Build, &["-v", "-v"], true, &["-vv"]),
+            (
+                Subcommand::Build,
+                &["-v", "-p", "x", "--verbose", "--", "-v"],
+                true,
+                &["-p", "x", "-vv", "--", "-v"],
+            ),
+            (Subcommand::Build, &["-p", "-v"], false, &["-p", "-v"]),
+            (Subcommand::Build, &["-vp", "x"], false, &["-vp", "x"]),
+            (Subcommand::Clippy, &["--", "-v"], false, &["--", "-v"]),
+            (Subcommand::Run, &["-v", "x", "-v"], true, &[]),
+            (Subcommand::Run, &["x", "-v"], false, &[]),
+        ] {
+            let parsed = Parsed::of(subcommand, list).expect("the arguments are accepted");
+
+            assert_eq!(parsed.verbose, verbose, "{list:?}");
+            assert_eq!(parsed.cargo_args, cargo_args, "{list:?}");
+        }
+    }
+
+    #[test]
     fn own_flags_after_the_separator_pass_through_for_build() {
         let result = Parsed::of(Subcommand::Build, &["--", "--rerun", "--base", "x"])
             .expect("tool arguments are not scanned");
@@ -468,6 +534,7 @@ mod tests {
         assert!(rejection(&["-Zunstable-options"]).contains("-Z"));
         assert!(rejection(&["-mCargo.toml"]).contains("-m"));
         assert!(rejection(&["-vv"]).contains("-vv"));
+        assert!(rejection(&["-v", "-p", "x", "-v"]).contains("-vv"));
     }
 
     #[test]
@@ -492,13 +559,6 @@ mod tests {
             Parsed::test_call(&["--", "--locked"]).cargo_args,
             ["--", "--locked"]
         );
-    }
-
-    #[test]
-    fn an_llvm_cov_subcommand_that_runs_no_tests_is_a_rejected_argument() {
-        let error = Parsed::of(Subcommand::LlvmCov, &["report"]).expect_err("rejected");
-
-        assert!(error.is::<Rejected>(), "{error}");
     }
 
     #[test]
@@ -542,142 +602,6 @@ mod tests {
 
         assert_eq!(result.cargo_args, ["--no-deps", "--workspace"]);
         assert_eq!(result.profile, "release");
-    }
-
-    #[test]
-    fn llvm_cov_rejects_each_report_and_output_flag() {
-        let reports =
-            "the reports are written to target/llvm-cov: lcov.info, html/ and summary.txt";
-
-        for (flag, reason) in [
-            ("--open", reports),
-            ("--output-path", reports),
-            ("--output-dir", reports),
-            ("--no-report", reports),
-            ("--html", reports),
-            ("--lcov", reports),
-            ("--json", reports),
-            ("--text", reports),
-            ("--cobertura", reports),
-            ("--codecov", reports),
-            ("--summary-only", reports),
-            ("--no-clean", "the sandbox run always starts clean"),
-            ("--no-run", "the reports need the tests to run"),
-        ] {
-            let expected = format!("{flag} is not supported: {reason}");
-
-            assert_eq!(message(Subcommand::LlvmCov, &[flag]), expected);
-            assert_eq!(
-                message(Subcommand::LlvmCov, &[&format!("{flag}=x")]),
-                expected
-            );
-            assert_eq!(
-                message(Subcommand::LlvmCov, &["--release", flag, "x"]),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn llvm_cov_passes_the_flags_the_reports_read() {
-        for list in [
-            &["--ignore-filename-regex", "gen"][..],
-            &["--ignore-filename-regex=gen"],
-            &["--workspace", "--exclude", "app"],
-            &["--workspace", "--exclude=app"],
-            &["--fail-under-lines", "80"],
-            &["--fail-under-functions=80"],
-            &["--fail-uncovered-lines", "3"],
-            &["--fail-uncovered-regions=3"],
-            &["--exclude-from-report", "app"],
-            &[
-                "--show-missing-lines",
-                "--include-build-script",
-                "--skip-functions",
-            ],
-            &[
-                "--show-instantiations",
-                "--no-default-ignore-filename-regex",
-            ],
-            &["--failure-mode", "all"],
-            &["--dep-coverage", "x"],
-            &["--remap-path-prefix"],
-        ] {
-            let result = Parsed::of(Subcommand::LlvmCov, list).expect("accepted");
-
-            assert_eq!(result.cargo_args, list, "{list:?} is not passed on");
-        }
-    }
-
-    #[test]
-    fn llvm_cov_report_flags_pass_after_the_separator() {
-        let result = Parsed::of(Subcommand::LlvmCov, &["--", "--lcov", "--exclude", "x"])
-            .expect("tool arguments are not scanned");
-
-        assert_eq!(result.cargo_args, ["--", "--lcov", "--exclude", "x"]);
-    }
-
-    #[test]
-    fn llvm_cov_keeps_a_leading_test_and_nextest() {
-        let test = Parsed::of(Subcommand::LlvmCov, &["test", "--workspace"]).expect("accepted");
-        let nextest =
-            Parsed::of(Subcommand::LlvmCov, &["nextest", "--workspace"]).expect("accepted");
-        let later = Parsed::of(Subcommand::LlvmCov, &["-p", "x", "test"]).expect("accepted");
-
-        assert_eq!(test.cargo_args, ["test", "--workspace"]);
-        assert_eq!(nextest.cargo_args, ["nextest", "--workspace"]);
-        assert_eq!(later.cargo_args, ["-p", "x", "test"]);
-    }
-
-    #[test]
-    fn llvm_cov_passes_a_word_after_a_leading_test_on_as_a_filter() {
-        let result = Parsed::of(Subcommand::LlvmCov, &["test", "report"]).expect("accepted");
-
-        assert_eq!(result.cargo_args, ["test", "report"]);
-    }
-
-    #[test]
-    fn llvm_cov_leading_word_ignores_profile_flags() {
-        for list in [
-            &["--release", "test", "--workspace"][..],
-            &["--profile", "x", "test", "--workspace"],
-            &["--profile=x", "test", "--workspace"],
-        ] {
-            let result = Parsed::of(Subcommand::LlvmCov, list).expect("accepted");
-
-            assert_eq!(result.cargo_args, ["test", "--workspace"], "{list:?}");
-        }
-
-        let nextest = Parsed::of(Subcommand::LlvmCov, &["--release", "nextest"]).expect("accepted");
-
-        assert_eq!(nextest.cargo_args, ["nextest"]);
-
-        for word in ["run", "report", "clean", "show-env", "nextest-archive"] {
-            for list in [&["--release", word][..], &["--profile", "x", word]] {
-                let text = message(Subcommand::LlvmCov, list);
-
-                assert!(
-                    text.starts_with(&format!("{word} is not supported")),
-                    "{text}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn llvm_cov_rejects_the_subcommands_that_run_no_tests() {
-        for word in ["run", "report", "clean", "show-env", "nextest-archive"] {
-            let text = message(Subcommand::LlvmCov, &[word, "--workspace"]);
-
-            assert!(
-                text.starts_with(&format!("{word} is not supported: llvm-cov runs the tests")),
-                "{text}"
-            );
-        }
-
-        assert!(Parsed::of(Subcommand::LlvmCov, &["-p", "x", "run"]).is_ok());
-        assert!(Parsed::of(Subcommand::Test, &["test"]).is_ok());
-        assert!(Parsed::of(Subcommand::Test, &["run"]).is_ok());
     }
 
     #[test]

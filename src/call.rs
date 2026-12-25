@@ -19,7 +19,7 @@ use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
 use crate::recorded_plan::{Key, Live, RecordedPlans};
 use crate::request::{Base, Request, Subcommand};
-use crate::terminal::printable;
+use crate::terminal::{self, printable};
 use crate::working_tree::{self, FlakeDir, WorkingTree};
 use crate::workspace::{Binary, Workspace};
 
@@ -58,6 +58,8 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
         real_cargo::hand_over(Reason::RejectedArguments)?;
     }
 
+    terminal::set_verbose(parsed.as_ref().is_ok_and(|parsed| parsed.verbose));
+
     let Some(project) = project(own.evaluate)? else {
         return real_cargo::hand_over(Reason::NotAProject);
     };
@@ -65,11 +67,19 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
     let (request, chosen) = call.plan_with_untracked()?;
 
     for note in &chosen.plan.notes {
-        eprintln!("note: {}", printable(note));
+        terminal::note(note);
+    }
+
+    if let Some(warning) = &chosen.warning {
+        terminal::warning(warning);
     }
 
     match call.execute(&request, chosen)? {
-        Some(mut program) => process::replace(&mut program),
+        Some(mut program) => {
+            terminal::announce("Running", &program.get_program().to_string_lossy());
+
+            process::replace(&mut program)
+        }
         None => Ok(()),
     }
 }
@@ -93,6 +103,9 @@ fn project(force: bool) -> Result<Option<Project>> {
     let Some(flake_dir) = tree.flake_dir(&env::current_dir()?) else {
         return Ok(None);
     };
+
+    terminal::status("Evaluating", "the flake");
+
     let config = nix::config()?;
     let system = nix::system_in(&config)?;
     let git_dir = tree.git_dir()?;
@@ -113,9 +126,7 @@ fn project(force: bool) -> Result<Option<Project>> {
             record_root,
             record_dir: record_dir
                 .inspect_err(|error| {
-                    let reason = printable(&format!("{error:#}"));
-
-                    eprintln!("warning: running without records: {reason}");
+                    terminal::warning(&format!("running without records: {error:#}"));
                 })
                 .ok(),
             tree,
@@ -124,7 +135,7 @@ fn project(force: bool) -> Result<Option<Project>> {
         })),
         Offer::NotOffered => Ok(None),
         Offer::Unevaluated(reason) => {
-            eprintln!("warning: running the real cargo: {}", printable(&reason));
+            terminal::warning(&format!("running the real cargo: {reason}"));
 
             Ok(None)
         }
@@ -367,7 +378,7 @@ impl Call {
         let target = &self.workspace.target_directory;
         let program = match AfterRun::of(self.subcommand) {
             AfterRun::CachedPass => after_run::run_cached(self.own.rerun, plan).map(|()| None),
-            AfterRun::Binaries => after_run::print_installed_binaries(target, plan).map(|()| None),
+            AfterRun::Binaries => after_run::install_binaries(target, plan).map(|()| None),
             AfterRun::Program => {
                 let binary = self
                     .binary

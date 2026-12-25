@@ -5,6 +5,8 @@ use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::terminal;
+
 /// Runs `command` and returns its standard output.
 ///
 /// # Errors
@@ -36,7 +38,8 @@ pub(crate) fn stdout_live(command: &mut Command) -> Result<Vec<u8>> {
     stdout(command.stderr(Stdio::inherit()))
 }
 
-/// Flushes standard output and replaces this process with `command`.
+/// Flushes standard output, removes the temporary line and replaces this process
+/// with `command`.
 ///
 /// # Errors
 ///
@@ -48,6 +51,7 @@ pub(crate) fn replace(command: &mut Command) -> Result<()> {
     io::stdout()
         .flush()
         .context("cannot write standard output")?;
+    terminal::clear_status();
 
     Err(command.exec()).with_context(|| format!("cannot run {}", program(command)))
 }

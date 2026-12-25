@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::cache_dir;
 use crate::derivation::Derivation;
+use crate::terminal;
 
 impl Derivation {
     fn lock_file(&self, directories: &[PathBuf]) -> Result<File> {
@@ -31,10 +32,7 @@ impl Derivation {
         match file.try_lock() {
             Ok(()) => Ok(()),
             Err(TryLockError::WouldBlock) => {
-                eprintln!(
-                    "note: waiting for another crane-cargo call that builds {}",
-                    self.name()
-                );
+                terminal::waiting_for_build(self.name());
 
                 file.lock().with_context(failed)
             }
@@ -79,7 +77,7 @@ fn lock_in(runs: &[Derivation], directories: &[PathBuf]) -> Result<Vec<File>> {
     let files = match opened {
         Ok(files) => files,
         Err(error) => {
-            eprintln!("warning: running without a lock: {error:#}");
+            terminal::warning(&format!("running without a lock: {error:#}"));
 
             return Ok(Vec::new());
         }

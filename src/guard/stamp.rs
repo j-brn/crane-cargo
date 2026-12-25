@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use super::normalize::normalize;
+use super::report::report;
 use super::state::{Stamp, Stamped, State};
 use crate::workspace::{self, Member, Workspace};
 
@@ -84,15 +85,15 @@ pub(crate) fn stamp(state_dir: &Path, working_dir: &Path) -> Result<()> {
 
     stamped.apply(&state.top, &target_dir, &workspace.members, time)?;
 
-    eprintln!(
-        "crane-cargo guard: stamped {} packages{}",
+    report(&format!(
+        "stamped {} packages{}",
         stamped.packages.len(),
         if stamped.whole_tree {
             ", the whole tree"
         } else {
             ""
         }
-    );
+    ));
 
     state.stamp = Some(Stamp {
         time,

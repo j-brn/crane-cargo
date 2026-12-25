@@ -2,6 +2,7 @@
 //! what the sandbox runs.
 
 mod flag;
+mod llvm_cov;
 mod parsed;
 mod run;
 mod selection;

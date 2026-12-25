@@ -7,11 +7,12 @@ use anyhow::{Result, bail};
 
 use crate::derivation::Derivation;
 use crate::install::{self, Installed};
-use crate::nix::{self, Mode, OutLink, Plan};
+use crate::nix::Plan;
+use crate::nix_build::{self, Mode};
 use crate::real_cargo;
 use crate::request::Subcommand;
 use crate::run_lock;
-use crate::terminal::printable;
+use crate::terminal::{self, printable};
 use crate::workspace::Binary;
 
 const DOC_DIR: &str = "doc";
@@ -23,7 +24,7 @@ const TARPAULIN_DIR: &str = "tarpaulin";
 /// What a call does with its runs once they are built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AfterRun {
-    /// Report a cached pass instead of running again.
+    /// Show the stored output of a cached pass instead of running again.
     CachedPass,
     /// Copy the binaries into the profile directory of the target directory.
     Binaries,
@@ -75,68 +76,79 @@ pub(crate) fn tarpaulin_reports() -> String {
     format!("{TARPAULIN_DIR}: cobertura.xml and tarpaulin-report.html")
 }
 
-/// Reports a cached pass when every run of `plan` has valid outputs and
-/// `rerun` is off, and builds the runs that need it otherwise.
+/// Shows the stored output of the runs of `plan` when all of them have valid
+/// outputs and `rerun` is off, and builds the runs that need it otherwise.
 ///
 /// # Errors
 ///
 /// Fails when the run lock or a build fails.
 pub(crate) fn run_cached(rerun: bool, plan: &Plan) -> Result<()> {
     if !rerun && plan.runs.iter().all(Derivation::outputs_valid) {
-        println!("cached pass");
+        print_cached_pass(nix_build::replay(&plan.runs));
 
         return Ok(());
     }
 
-    // Testing again under the lock lets a call that waited for another call
-    // of the same run report its output instead of building it without a log.
+    let _locks = run_lock::lock(&plan.runs)?;
+
+    if !rerun {
+        print_cached_pass(nix_build::build_runs(&plan.runs, Mode::Build)?.cached_pass);
+
+        return Ok(());
+    }
+
     // The answer must be current: `nix build --rebuild` fails on an output the
     // store has collected.
-    let _locks = run_lock::lock(&plan.runs)?;
     let (valid, missing): (Vec<Derivation>, Vec<Derivation>) = plan
         .runs
         .iter()
         .cloned()
         .partition(Derivation::outputs_valid_now);
 
-    if missing.is_empty() && !rerun {
-        println!("cached pass");
-
-        return Ok(());
-    }
-
-    if rerun && !valid.is_empty() {
-        nix::build(&valid, Mode::Rebuild, &OutLink::None)?;
+    if !valid.is_empty() {
+        nix_build::build_runs(&valid, Mode::Rebuild)?;
     }
     if !missing.is_empty() {
-        nix::build(&missing, Mode::Build, &OutLink::None)?;
+        nix_build::build_runs(&missing, Mode::Build)?;
     }
 
     Ok(())
 }
 
-fn install_binaries(target: &Path, plan: &Plan) -> Result<Vec<Installed>> {
+fn print_cached_pass(cached_pass: bool) {
+    if cached_pass {
+        terminal::print("cached pass");
+    }
+}
+
+fn build_and_install(target: &Path, plan: &Plan) -> Result<Vec<Installed>> {
     let mut installed = Vec::new();
 
-    for output in nix::build(&plan.runs, Mode::Build, &OutLink::None)? {
+    for output in nix_build::build_runs(&plan.runs, Mode::Build)?.outputs {
         installed.extend(install::binaries(&output, &plan.profile_dir, target)?);
     }
 
     Ok(installed)
 }
 
+fn print_installed(path: &Path) {
+    terminal::print(&format!(
+        "installed {}",
+        printable(&path.display().to_string())
+    ));
+}
+
 /// Builds the runs of `plan`, copies their binaries into the target directory
-/// and prints where each one went.
+/// and with `-v` prints where each one went.
 ///
 /// # Errors
 ///
 /// Fails when a build or a copy fails.
-pub(crate) fn print_installed_binaries(target: &Path, plan: &Plan) -> Result<()> {
-    for installed in install_binaries(target, plan)? {
-        println!(
-            "installed {}",
-            printable(&installed.path.display().to_string())
-        );
+pub(crate) fn install_binaries(target: &Path, plan: &Plan) -> Result<()> {
+    for installed in build_and_install(target, plan)? {
+        if terminal::verbose() {
+            print_installed(&installed.path);
+        }
     }
 
     Ok(())
@@ -154,7 +166,7 @@ pub(crate) fn program(
     program_args: &[String],
     plan: &Plan,
 ) -> Result<Command> {
-    let installed = install_binaries(target, plan)?;
+    let installed = build_and_install(target, plan)?;
     let mut program = Command::new(install::binary(&installed, &binary.name)?);
 
     program
@@ -179,17 +191,17 @@ pub(crate) fn install_directory(
     to: &str,
     print: Option<&str>,
 ) -> Result<()> {
-    let outputs = nix::build(&plan.runs, Mode::Build, &OutLink::None)?;
+    let outputs = nix_build::build_runs(&plan.runs, Mode::Build)?.outputs;
     let [output] = outputs.as_slice() else {
         bail!("the plan has {} runs, expected one", outputs.len());
     };
     let installed = install::directory(output, from, to, target)?;
 
-    println!("installed {}", printable(&installed.display().to_string()));
+    print_installed(&installed);
 
     if let Some(file) = print {
         for line in install::read(&installed, file)?.lines() {
-            println!("{}", printable(line));
+            terminal::print(&printable(line));
         }
     }
 

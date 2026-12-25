@@ -34,10 +34,6 @@ fn workspace_version(repo: &Repo) -> String {
         .to_owned()
 }
 
-fn built_something(outcome: &Outcome) -> bool {
-    outcome.all().contains("building '")
-}
-
 #[test]
 #[ignore = "needs a Nix daemon"]
 fn run_starts_the_binary_with_its_arguments_and_variables() {
@@ -56,7 +52,10 @@ fn run_starts_the_binary_with_its_arguments_and_variables() {
 
     let outcome = repo.call(&["run", "-p", "app", "--", "a", "b"]);
 
-    outcome.assert_success().assert_contains(ARGUMENTS);
+    outcome
+        .assert_success()
+        .assert_contains(ARGUMENTS)
+        .assert_contains("     Running ");
     assert!(repo.path("target/debug/app").is_file());
     assert_eq!(variable(&outcome, "CARGO"), real_cargo().to_string_lossy());
     assert!(variable(&outcome, "CARGO_MANIFEST_DIR").ends_with("crates/app"));
@@ -71,10 +70,10 @@ fn run_starts_the_binary_with_its_arguments_and_variables() {
     assert!(git_dir_file(&repo, TEST_BUILD).exists());
 
     // The fixture does not ignore target/, so the copy from the first call is untracked.
-    let again = repo.call(&["run", "-p", "app", "a", "b"]);
+    let again = repo.call_verbose(&["run", "-p", "app", "a", "b"]);
 
     again.assert_success().assert_contains(ARGUMENTS);
-    assert!(!built_something(&again), "{}", again.all());
+    assert!(!again.built(""), "{}", again.all());
 }
 
 #[test]
@@ -148,11 +147,11 @@ fn the_alias_r_and_an_explicit_bin_run_the_binary() {
 fn run_in_a_member_directory_runs_its_binary_or_fails_without_one() {
     let repo = Repo::new();
 
-    let leaf = call_in(&repo.path("crates/leaf"), &["run"]);
+    let leaf = call_in(&repo.path("crates/leaf"), &["run", "-v"]);
 
     leaf.assert_failure()
         .assert_contains("a bin target must be available for `cargo run`");
-    assert!(!built_something(&leaf), "{}", leaf.all());
+    assert!(!leaf.built(""), "{}", leaf.all());
 
     call_in(&repo.path("crates/app"), &["run", "x"])
         .assert_success()

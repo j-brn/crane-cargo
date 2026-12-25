@@ -1,21 +1,21 @@
 # The command
 
 ```
-crane-cargo test      [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [--evaluate] [cargo nextest args]
-crane-cargo clippy    [--base <rev>|none] [--rerun] [--add-untracked] [--evaluate] [cargo clippy args]
-crane-cargo build     [--base <rev>|none] [--add-untracked] [--evaluate] [cargo build args]
-crane-cargo run       [--base <rev>|none] [--add-untracked] [--evaluate] [cargo run args] [-- program args]
-crane-cargo check     [--rerun] [--add-untracked] [--evaluate] [cargo check args]
-crane-cargo doc       [--add-untracked] [--evaluate] [cargo doc args]
-crane-cargo llvm-cov  [--add-untracked] [--evaluate] [nextest] [cargo llvm-cov args]
-crane-cargo tarpaulin [--add-untracked] [--evaluate] [cargo tarpaulin args]
+crane-cargo test      [--base <rev>|none] [--changed] [--rerun] [--add-untracked] [--evaluate] [-v] [cargo nextest args]
+crane-cargo clippy    [--base <rev>|none] [--rerun] [--add-untracked] [--evaluate] [-v] [cargo clippy args]
+crane-cargo build     [--base <rev>|none] [--add-untracked] [--evaluate] [-v] [cargo build args]
+crane-cargo run       [--base <rev>|none] [--add-untracked] [--evaluate] [-v] [cargo run args] [-- program args]
+crane-cargo check     [--rerun] [--add-untracked] [--evaluate] [-v] [cargo check args]
+crane-cargo doc       [--add-untracked] [--evaluate] [-v] [cargo doc args]
+crane-cargo llvm-cov  [--add-untracked] [--evaluate] [-v] [nextest] [cargo llvm-cov args]
+crane-cargo tarpaulin [--add-untracked] [--evaluate] [-v] [cargo tarpaulin args]
 ```
 
 `crane-cargo <subcommand> --help` lists the flags.
 
 ## Flags of the command
 
-They go before the first cargo argument.
+They go before the first cargo argument, except `-v`, which can also follow it.
 
 | Flag | Effect |
 | --- | --- |
@@ -24,8 +24,20 @@ They go before the first cargo argument.
 | `--rerun` | Run again although the result is cached. |
 | `--add-untracked` | Run `git add -N` on untracked files the build may read. Without it the command refuses and lists them. |
 | `--evaluate` | Evaluate the plan again instead of reusing a recorded one. See [Reusing the plan](#reusing-the-plan). |
+| `-v`, `--verbose` | Print the whole output, see [What a call prints](#what-a-call-prints). It is not passed to cargo, and after a literal `--` or among the program arguments of `run` it is not a flag of the command. `-vv`, or `-v` given twice, does the same and also passes `-vv` to cargo. |
 
 Everything else goes to cargo and replaces the check's default arguments. `test` handles the selection itself, as [Selection under `test`](#selection-under-test) says. `--release` and `--profile <name>` choose the profile.
+
+## What a call prints
+
+A call prints cargo's output on standard error and leaves out that of Nix and crane. In a terminal, one temporary line shows what the call is doing until the first line of cargo appears. Colors are removed when standard error is not a terminal or `NO_COLOR` is set.
+
+- When a run is already in the store, the call prints cargo's output from the stored build log again, without the lines that announce compiling. Without a usable log, `test`, `clippy` and `check` print `cached pass`.
+- `test` runs the tests and the doctests as two builds. Their output is printed one after the other.
+- While a base is built, only the lines that announce compiling are printed. The first call in a project can also print those of the program crane-cargo runs in the build for [the guard](bases-and-the-guard.md#the-guard). When a workspace base that the command picked itself does not build, the call warns and goes on without it.
+- When cargo's output does not explain a failure, as when a hook or the guard fails, Nix's message with the end of the build log is printed too. The same holds for a base that does not build.
+
+`-v` prints the whole output: that of Nix, the whole build log, `note:` lines, for example about the base and about skipped doctests, and where `build` put each file. A cached call prints the stored log, and `test`, `clippy` and `check` print `cached pass` after it. `-v` does not change what is built. Use it in CI, where the whole log helps to explain a failure.
 
 ## Reusing the plan
 
@@ -60,13 +72,13 @@ The selection goes to cargo unchanged when the call holds `--features`, `-F`, `-
 
 A call without cargo arguments runs the check's default arguments, unless `--changed` or a member directory narrows it. On a clean tree it is a cached pass after `nix flake check`, except for `check`, which has no flake check.
 
-Doctests run only when the call tests the whole workspace and nothing narrows it. `-p`, `--exclude`, a member directory, `-E`, a test name or a target flag such as `--lib` skips them. `--changed` skips them as well, unless a changed file lies outside every member. `-p x --workspace` and `--workspace` in a member directory test the whole workspace, so their doctests run. When the doctests are skipped, the command prints why.
+Doctests run only when the call tests the whole workspace and nothing narrows it. `-p`, `--exclude`, a member directory, `-E`, a test name or a target flag such as `--lib` skips them. `--changed` skips them as well, unless a changed file lies outside every member. `-p x --workspace` and `--workspace` in a member directory test the whole workspace, so their doctests run. When the doctests are skipped, `-v` prints why.
 
 ## What each subcommand leaves behind
 
 | Subcommand | Result |
 | --- | --- |
-| `test`, `clippy`, `check` (alias `c`) | A pass cached in the store. A repeated call prints `cached pass`. A call that needs a run another call is building waits for it. `check` starts from the compiled dependencies, never from a workspace base. |
+| `test`, `clippy`, `check` (alias `c`) | A pass cached in the store. A repeated call prints its output again. A call that needs a run another call is building waits for it. `check` starts from the compiled dependencies, never from a workspace base. |
 | `build` | Executables and `cdylib` and `staticlib` files copied into `<target directory>/<profile directory>/`. |
 | `run` (alias `r`) | The binaries copied as `build` does, then the chosen binary started in place of `crane-cargo` with the program arguments and with `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION` and `CARGO_BIN_NAME` set. Only the program writes to standard output. |
 | `doc` | `<target directory>/doc`, replaced. It always passes `--no-deps`. |
