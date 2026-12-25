@@ -142,6 +142,7 @@ fn resolve_base(tree: &WorkingTree, flake_dir: &FlakeDir, revision: &str) -> Res
     Ok(base_candidates::base_at(
         &nix::flake_url(tree.root(), flake_dir.relative()),
         &revision,
+        None,
     ))
 }
 

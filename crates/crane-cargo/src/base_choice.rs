@@ -64,8 +64,10 @@ pub(crate) fn explicit(
     base: &Base,
     mut evaluate: impl FnMut(Option<&Base>) -> Result<Plan>,
 ) -> Result<Chosen> {
-    let base =
-        base_candidates::with_proposal(base.clone(), files.read().derivation_at(&base.revision));
+    let base = Base {
+        proposed: files.read().derivation_at(&base.revision).cloned(),
+        ..base.clone()
+    };
     let (plan, warning) = match evaluate(Some(&base)) {
         Ok(plan) if plan.workspace_base => (plan, None),
         Ok(mut plan) => {

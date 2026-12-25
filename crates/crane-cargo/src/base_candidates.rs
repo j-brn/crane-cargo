@@ -145,10 +145,7 @@ impl Search<'_> {
                 Ok(())
             },
             |candidate| {
-                let base = with_proposal(
-                    base_at(&url, &candidate.revision),
-                    candidate.proposed.as_ref(),
-                );
+                let base = base_at(&url, &candidate.revision, candidate.proposed.as_ref());
 
                 match evaluate(Some(&base)) {
                     Ok(plan) if plan.workspace_base => Ok(plan),
@@ -161,20 +158,13 @@ impl Search<'_> {
     }
 }
 
-/// The base of `revision` at the flake `url`.
-pub(crate) fn base_at(url: &str, revision: &Commit) -> Base {
+/// The base of `revision` at the flake `url`, with `proposed` as the derivation
+/// it is expected to have.
+pub(crate) fn base_at(url: &str, revision: &Commit, proposed: Option<&Derivation>) -> Base {
     Base {
         flake: nix::flake_reference(url, revision.as_str()),
-        proposed: None,
+        proposed: proposed.cloned(),
         revision: revision.clone(),
-    }
-}
-
-/// `base` with `proposal` as the derivation it is expected to have.
-pub(crate) fn with_proposal(base: Base, proposal: Option<&Derivation>) -> Base {
-    Base {
-        proposed: proposal.cloned(),
-        ..base
     }
 }
 
