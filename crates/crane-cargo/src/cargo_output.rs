@@ -1,8 +1,7 @@
 //! Which lines of a build log are cargo's.
 
 use anstream::adapter::strip_str;
-
-use crate::guard::REPORT_PREFIX;
+use crane_cargo_members::GUARD_REPORT_PREFIX;
 
 const PHASE: &str = "Running phase: ";
 const INSTALL_PHASE: &str = "Running phase: installPhase";
@@ -70,7 +69,7 @@ impl BuildLog {
 
         if ends_cargo_output(&plain) {
             self.part = Part::Builder;
-            self.guard_followed |= self.started && plain.starts_with(REPORT_PREFIX);
+            self.guard_followed |= self.started && plain.starts_with(GUARD_REPORT_PREFIX);
             self.finished |= plain.starts_with(INSTALL_PHASE);
             self.table.clear();
 
@@ -157,7 +156,7 @@ fn ends_cargo_output(plain: &str) -> bool {
         .is_some_and(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric()));
 
     ends_slow_phase
-        || [PHASE, REPORT_PREFIX, INSTALL_FROM_LOG]
+        || [PHASE, GUARD_REPORT_PREFIX, INSTALL_FROM_LOG]
             .iter()
             .any(|start| plain.starts_with(start))
 }

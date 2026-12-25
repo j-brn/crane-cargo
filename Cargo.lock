@@ -145,11 +145,21 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "clap",
+ "crane-cargo-members",
  "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",
  "walkdir",
+]
+
+[[package]]
+name = "crane-cargo-members"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cargo_metadata",
+ "serde",
 ]
 
 [[package]]

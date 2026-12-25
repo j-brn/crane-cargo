@@ -1,0 +1,18 @@
+[package]
+name = "crane-cargo-members"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The members of a cargo workspace as crane-cargo and its guard see them"
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+cargo_metadata.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

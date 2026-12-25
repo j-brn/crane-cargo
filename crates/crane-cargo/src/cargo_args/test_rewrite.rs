@@ -3,11 +3,12 @@
 
 use std::mem;
 
+use crane_cargo_members::Member;
+
 use super::parsed::Parsed;
 use super::selection::insert_before_separator;
 use crate::filter;
 use crate::request::Subcommand;
-use crate::workspace::Member;
 
 impl Parsed {
     /// Rewrites the cargo arguments of `test` to build the whole workspace and
@@ -87,9 +88,10 @@ impl Parsed {
 
 #[cfg(test)]
 mod tests {
+    use crane_cargo_members::Member;
+
     use super::Parsed;
     use crate::request::Subcommand;
-    use crate::workspace::Member;
 
     fn members() -> [Member; 2] {
         [

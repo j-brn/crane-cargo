@@ -7,9 +7,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use cargo_metadata::PackageId;
+use crane_cargo_members::Member;
 use serde::{Deserialize, Serialize};
-
-use crate::workspace::Member;
 
 const STATE_FILE: &str = "state.json";
 const MISSING: &str = "the guard's state is missing";

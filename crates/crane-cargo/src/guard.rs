@@ -13,7 +13,7 @@ mod state;
 mod verify;
 
 pub(crate) use record::record;
-pub(crate) use report::{REPORT_PREFIX, report};
+pub(crate) use report::report;
 pub(crate) use stamp::stamp;
 pub(crate) use verify::verify;
 

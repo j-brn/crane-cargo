@@ -2,8 +2,9 @@
 
 use std::ops::Range;
 
+use crane_cargo_members::Member;
+
 use crate::filter::SelectionPart;
-use crate::workspace::Member;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Selection {

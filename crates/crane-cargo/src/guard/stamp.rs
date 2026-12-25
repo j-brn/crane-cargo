@@ -6,13 +6,13 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use crane_cargo_members::Member;
 use walkdir::WalkDir;
 
 use super::normalize::normalize;
 use super::precondition::precondition;
 use super::report::report;
 use super::state::{Stamp, Stamped, State};
-use crate::workspace::{self, Member, Workspace};
 
 impl Stamped {
     fn decide(state: &State, members: &[Member]) -> Self {
@@ -24,7 +24,7 @@ impl Stamped {
         }
 
         for path in state.recorded() {
-            match workspace::longest_prefix(members.iter(), &path) {
+            match crane_cargo_members::longest_prefix(members.iter(), &path) {
                 Some(member) => {
                     stamped.packages.insert(member.id.clone());
                 }
@@ -80,13 +80,17 @@ impl Stamped {
 /// path cannot be stamped, the target directory is missing or an inherited artifact is too new.
 pub(crate) fn stamp(state_dir: &Path, working_dir: &Path) -> Result<()> {
     let mut state = State::read(state_dir)?;
-    let workspace = Workspace::load(working_dir)?;
-    let stamped = Stamped::decide(&state, &workspace.members);
+    let metadata = crane_cargo_members::metadata(working_dir, Path::new("cargo"))?;
+    let members = crane_cargo_members::members(&metadata)?;
+    let stamped = Stamped::decide(&state, &members);
     let time = SystemTime::now();
     // cargo reports `CARGO_TARGET_DIR` as given, `..` included.
-    let target_dir = normalize(&workspace.root, &workspace.target_directory);
+    let target_dir = normalize(
+        metadata.workspace_root.as_std_path(),
+        metadata.target_directory.as_std_path(),
+    );
 
-    stamped.apply(&state.top, &target_dir, &workspace.members, time)?;
+    stamped.apply(&state.top, &target_dir, &members, time)?;
 
     report(&format!(
         "stamped {} packages{}",
@@ -100,8 +104,8 @@ pub(crate) fn stamp(state_dir: &Path, working_dir: &Path) -> Result<()> {
 
     state.stamp = Some(Stamp {
         time,
-        workspace_root: workspace.root,
-        members: workspace.members,
+        workspace_root: metadata.workspace_root.into_std_path_buf(),
+        members,
         stamped,
     });
 
@@ -145,8 +149,14 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
+    use cargo_metadata::PackageId;
+
     use super::super::fixture::set_mtime;
     use super::*;
+
+    fn package_id(name: &str) -> PackageId {
+        Member::fixture(name, "", false).id
+    }
 
     fn members() -> Vec<Member> {
         vec![
@@ -173,17 +183,10 @@ mod tests {
 
         assert_eq!(
             stamped.packages,
-            BTreeSet::from([
-                workspace::package_id("app"),
-                workspace::package_id("leaf"),
-                workspace::package_id("root")
-            ])
+            BTreeSet::from([package_id("app"), package_id("leaf"), package_id("root")])
         );
         assert!(!stamped.whole_tree);
-        assert!(
-            stamped.covers(&workspace::package_id("leaf"))
-                && !stamped.covers(&workspace::package_id("other"))
-        );
+        assert!(stamped.covers(&package_id("leaf")) && !stamped.covers(&package_id("other")));
     }
 
     #[test]
@@ -191,10 +194,7 @@ mod tests {
         let state = recorded(&[], &["/ws/crates/leaf/old.rs"]);
         let stamped = Stamped::decide(&state, &members());
 
-        assert_eq!(
-            stamped.packages,
-            BTreeSet::from([workspace::package_id("leaf")])
-        );
+        assert_eq!(stamped.packages, BTreeSet::from([package_id("leaf")]));
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
         let state = recorded(&["/elsewhere/data.txt"], &[]);
         let stamped = Stamped::decide(&state, &members());
 
-        assert!(stamped.whole_tree && stamped.covers(&workspace::package_id("leaf")));
+        assert!(stamped.whole_tree && stamped.covers(&package_id("leaf")));
     }
 
     #[test]
@@ -242,7 +242,7 @@ mod tests {
         }
 
         let stamped = Stamped {
-            packages: BTreeSet::from([workspace::package_id("root")]),
+            packages: BTreeSet::from([package_id("root")]),
             whole_tree: false,
         };
         let members = [

@@ -4,46 +4,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use cargo_metadata::semver::Version;
-use cargo_metadata::{MetadataCommand, PackageId};
-use serde::{Deserialize, Serialize};
+use crane_cargo_members::Member;
 
 use crate::real_cargo;
-
-/// A workspace member.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Member {
-    pub(crate) id: PackageId,
-    pub(crate) name: String,
-    pub(crate) dir: PathBuf,
-    pub(crate) has_library: bool,
-}
-
-impl Member {
-    /// The member with package id `id` called `name` whose manifest sits in `dir`.
-    pub(crate) fn new(id: PackageId, name: &str, dir: PathBuf, has_library: bool) -> Self {
-        Self {
-            id,
-            name: name.to_owned(),
-            dir,
-            has_library,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture(name: &str, dir: impl Into<PathBuf>, has_library: bool) -> Self {
-        Self::new(package_id(name), name, dir.into(), has_library)
-    }
-}
-
-/// A package id whose text is `repr`.
-#[cfg(test)]
-pub(crate) fn package_id(repr: &str) -> PackageId {
-    PackageId {
-        repr: repr.to_owned(),
-    }
-}
 
 /// A binary target of a workspace member.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,27 +66,14 @@ impl Workspace {
     ///
     /// Fails when the real cargo is unknown or `cargo metadata` fails.
     pub(crate) fn load(dir: &Path) -> Result<Self> {
-        let metadata = MetadataCommand::new()
-            .cargo_path(real_cargo::path()?)
-            .no_deps()
-            .other_options(["--offline".to_owned()])
-            .current_dir(dir)
-            .exec()
-            .with_context(|| format!("cannot read the cargo workspace in {}", dir.display()))?;
+        let metadata = crane_cargo_members::metadata(dir, &real_cargo::path()?)?;
+        let members = crane_cargo_members::members(&metadata)?;
         let packages = metadata.workspace_packages();
-        let (members, binaries): (Vec<Member>, Vec<Vec<Binary>>) = packages
+        let binaries: Vec<Binary> = packages
             .iter()
-            .map(|package| {
-                let dir = package
-                    .manifest_path
-                    .parent()
-                    .with_context(|| format!("{} has no manifest directory", package.name))?
-                    .as_std_path();
-                let has_library = package.targets.iter().any(|target| {
-                    target.doctest
-                        && (target.is_lib() || target.is_proc_macro() || target.is_rlib())
-                });
-                let binaries: Vec<Binary> = package
+            .zip(&members)
+            .flat_map(|(package, member)| {
+                package
                     .targets
                     .iter()
                     .filter(|target| target.is_bin())
@@ -129,22 +81,11 @@ impl Workspace {
                         name: target.name.clone(),
                         package: package.name.to_string(),
                         version: package.version.clone(),
-                        manifest_dir: dir.to_path_buf(),
+                        manifest_dir: member.dir.clone(),
                         default_run: package.default_run.as_deref() == Some(target.name.as_str()),
                     })
-                    .collect();
-                let member = Member::new(
-                    package.id.clone(),
-                    &package.name,
-                    dir.to_path_buf(),
-                    has_library,
-                );
-
-                Ok((member, binaries))
             })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .unzip();
+            .collect();
         // Cargo before 1.71 does not report the default members.
         let default_packages = if metadata.workspace_default_members.is_available() {
             metadata.workspace_default_packages()
@@ -160,7 +101,7 @@ impl Workspace {
             root: metadata.workspace_root.into_std_path_buf(),
             target_directory: metadata.target_directory.into_std_path_buf(),
             members,
-            binaries: binaries.into_iter().flatten().collect(),
+            binaries,
             default_members,
         })
     }
@@ -169,7 +110,7 @@ impl Workspace {
     /// there. A package at the workspace root is selected only when the
     /// workspace has other members; alone, it is what an unselected run covers.
     pub(crate) fn member_at(&self, dir: &Path) -> Option<&Member> {
-        longest_prefix(self.members.iter(), dir)
+        crane_cargo_members::longest_prefix(self.members.iter(), dir)
             .filter(|member| member.dir != self.root || self.members.len() > 1)
     }
 
@@ -252,24 +193,15 @@ impl Workspace {
     }
 }
 
-/// The member with the longest directory that is a prefix of `path`.
-pub(crate) fn longest_prefix<'a>(
-    members: impl Iterator<Item = &'a Member>,
-    path: &Path,
-) -> Option<&'a Member> {
-    members
-        .filter(|member| path.starts_with(&member.dir))
-        .max_by_key(|member| member.dir.components().count())
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
     use cargo_metadata::semver::Version;
+    use crane_cargo_members::Member;
 
-    use super::{Binary, Member, Workspace, longest_prefix};
+    use super::{Binary, Workspace};
 
     fn workspace(members: Vec<Member>) -> Workspace {
         Workspace {
@@ -424,25 +356,6 @@ mod tests {
         ];
 
         assert_eq!(binary.environment(Path::new("/bin/cargo")), expected);
-    }
-
-    #[test]
-    fn longest_directory_wins() {
-        let members = [
-            Member::fixture("outer", "/r/a", true),
-            Member::fixture("inner", "/r/a/b", true),
-        ];
-
-        let found = longest_prefix(members.iter(), Path::new("/r/a/b/src/lib.rs"));
-
-        assert_eq!(found.map(|m| m.name.as_str()), Some("inner"));
-    }
-
-    #[test]
-    fn prefix_is_by_component() {
-        let members = [Member::fixture("a", "/r/a", true)];
-
-        assert!(longest_prefix(members.iter(), Path::new("/r/ab/x.rs")).is_none());
     }
 
     #[test]

@@ -247,7 +247,6 @@ mod tests {
 
     use super::super::state::Stamped;
     use super::*;
-    use crate::workspace;
 
     const HASH: &str = "0123456789abcdef";
 
@@ -266,10 +265,9 @@ mod tests {
         }
 
         fn package_id(&self, name: &str) -> PackageId {
-            workspace::package_id(&format!(
-                "path+file://{}/crates/{name}#0.1.0",
-                self.root.display()
-            ))
+            PackageId {
+                repr: format!("path+file://{}/crates/{name}#0.1.0", self.root.display()),
+            }
         }
 
         fn dep_info(&self, name: &str, deps: &str) {

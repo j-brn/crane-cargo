@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::workspace::{self, Member};
+use crane_cargo_members::Member;
 
 /// The packages a change selects.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,7 +22,7 @@ impl Changed {
         let mut names = BTreeSet::new();
 
         for file in files {
-            match workspace::longest_prefix(members.iter().copied(), &root.join(file)) {
+            match crane_cargo_members::longest_prefix(members.iter().copied(), &root.join(file)) {
                 Some(member) => {
                     names.insert(member.name.as_str());
                 }
@@ -93,8 +93,9 @@ fn combine(parts: &[String], operator: &str) -> Option<String> {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use crane_cargo_members::Member;
+
     use super::{Changed, SelectionPart, compose};
-    use crate::workspace::Member;
 
     fn members(dirs: &[&str]) -> Vec<Member> {
         dirs.iter()

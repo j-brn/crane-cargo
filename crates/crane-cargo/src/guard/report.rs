@@ -1,12 +1,11 @@
 //! The lines the guard writes to the build log.
 
-/// The start of every line of the guard.
-pub(crate) const REPORT_PREFIX: &str = "crane-cargo guard: ";
+use crane_cargo_members::GUARD_REPORT_PREFIX;
 
 /// Prints `text` as a line of the guard, without control characters other than line breaks and
 /// tabs.
 pub(crate) fn report(text: &str) {
-    eprintln!("{REPORT_PREFIX}{}", without_controls(text));
+    eprintln!("{GUARD_REPORT_PREFIX}{}", without_controls(text));
 }
 
 // A carriage return in a file name could otherwise hide the prefix that the command looks for.

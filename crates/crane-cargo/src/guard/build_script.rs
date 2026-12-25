@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use crane_cargo_members::Member;
 
 use super::normalize::normalize;
-use crate::workspace::Member;
 
 /// A package's build script as cargo executed it.
 pub(crate) struct ExecutedBuildScript<'a> {
