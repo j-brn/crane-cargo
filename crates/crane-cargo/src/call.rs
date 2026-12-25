@@ -27,14 +27,8 @@ struct Call {
     subcommand: Subcommand,
     own: OwnFlags<Base>,
     parsed: Parsed,
-    tree: WorkingTree,
-    flake_dir: FlakeDir,
+    project: Project,
     workspace: Workspace,
-    system: String,
-    link_dir: PathBuf,
-    record_root: RecordRoot,
-    record_dir: Option<PathBuf>,
-    plans: RecordedPlans,
     binary: Option<Binary>,
 }
 
@@ -207,14 +201,8 @@ impl Call {
                 evaluate: own.evaluate,
             },
             parsed,
-            tree: project.tree,
-            flake_dir: project.flake_dir,
+            project,
             workspace,
-            system: project.system,
-            link_dir: project.link_dir,
-            record_root: project.record_root,
-            record_dir: project.record_dir,
-            plans: project.plans,
             binary,
         })
     }
@@ -223,6 +211,7 @@ impl Call {
         let planned = self.plan()?;
         let untracked = working_tree::seen_by_build(
             &self
+                .project
                 .tree
                 .untracked_outside(&self.workspace.target_directory)?,
             &planned.1.plan.source_entries,
@@ -243,8 +232,8 @@ impl Call {
             );
         }
 
-        self.tree.add_intent(&untracked)?;
-        self.plans.forget_content();
+        self.project.tree.add_intent(&untracked)?;
+        self.project.plans.forget_content();
 
         self.plan()
     }
@@ -306,21 +295,23 @@ impl Call {
             return base_choice::without(evaluate);
         };
         let files = BaseFiles::new(
-            &self.link_dir,
-            self.record_dir.as_deref(),
+            &self.project.link_dir,
+            self.project.record_dir.as_deref(),
             kind,
             &request.profile,
         );
 
         match &self.own.base {
-            BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files, base, evaluate),
+            BaseFlag::Revision(base) => {
+                base_choice::explicit(&self.project.tree, files, base, evaluate)
+            }
             BaseFlag::Automatic => base_choice::automatic(
                 Search {
-                    tree: &self.tree,
-                    flake_dir: &self.flake_dir,
+                    tree: &self.project.tree,
+                    flake_dir: &self.project.flake_dir,
                     cargo_lock: self.workspace.root.join("Cargo.lock"),
-                    plans: &self.plans,
-                    record_root: &self.record_root,
+                    plans: &self.project.plans,
+                    record_root: &self.project.record_root,
                     kind,
                     profile: &request.profile,
                     files,
@@ -336,14 +327,14 @@ impl Call {
 
         request.base = base.cloned();
 
-        let evaluation = Evaluation::new(&self.system, &request);
-        let key = recorded_plan::key_of(&self.flake_dir, &evaluation);
+        let evaluation = Evaluation::new(&self.project.system, &request);
+        let key = recorded_plan::key_of(&self.project.flake_dir, &evaluation);
 
         let kind_and_profile =
             BaseKind::of(self.subcommand).map(|kind| (kind, request.profile.as_str()));
 
-        self.plans.evaluate(
-            &Live::new(&self.tree, &self.flake_dir),
+        self.project.plans.evaluate(
+            &Live::new(&self.project.tree, &self.project.flake_dir),
             &key,
             kind_and_profile,
             self.own.evaluate,
@@ -353,13 +344,13 @@ impl Call {
 
     fn changed_filterset(&self) -> Result<Option<String>> {
         let revision = changed_revision(&self.own.base);
-        let files = self.tree.changed_since(revision)?;
+        let files = self.project.tree.changed_since(revision)?;
         if files.is_empty() {
             bail!("no files changed since {revision}");
         }
 
         let members = self.workspace.nested_members();
-        let filterset = match Changed::from_files(&members, self.tree.root(), &files) {
+        let filterset = match Changed::from_files(&members, self.project.tree.root(), &files) {
             Changed::Filterset(filterset) => Some(filterset),
             Changed::Workspace => None,
         };
@@ -369,7 +360,7 @@ impl Call {
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<Option<Command>> {
         let chosen = chosen.build_artifacts(
-            &self.link_dir,
+            &self.project.link_dir,
             self.subcommand,
             &self.parsed.profile,
             |base| self.evaluate(request, base),
