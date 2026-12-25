@@ -34,32 +34,27 @@ let
       "crane-cargo: unknown key ${lib.concatStringsSep ", " unknown} in ${option}; expected one of ${lib.concatStringsSep ", " known}"
       attrs;
 
-  defaults = {
-    deps = [ "--workspace" ];
-    package = [ "--workspace" ];
-    clippy = [
-      "--workspace"
-      "--all-targets"
-      "--"
-      "-D"
-      "warnings"
-    ];
-    check = [ "--workspace" ];
-    fmt = [ ];
-    testBuild = [ "--workspace" ];
-    nextest = [ "--workspace" ];
-    doctest = [ "--workspace" ];
-    doc = [ "--workspace" ];
-    llvmCov = [ "--workspace" ];
-    tarpaulin = [ "--workspace" ];
-    audit = [
-      "--ignore"
-      "yanked"
-    ];
-    deny = [ ];
-    taploFmt = [ ];
-  }
-  // withKnownKeys "defaultArgs" (lib.remove "packageBase" builders) defaultArgs;
+  buildersWithDefaults = lib.remove "packageBase" builders;
+
+  defaults =
+    lib.genAttrs buildersWithDefaults (_: [ "--workspace" ])
+    // {
+      clippy = [
+        "--workspace"
+        "--all-targets"
+        "--"
+        "-D"
+        "warnings"
+      ];
+      fmt = [ ];
+      audit = [
+        "--ignore"
+        "yanked"
+      ];
+      deny = [ ];
+      taploFmt = [ ];
+    }
+    // withKnownKeys "defaultArgs" buildersWithDefaults defaultArgs;
 
   checkedOverrides = withKnownKeys "overrides" builders overrides;
 
@@ -224,32 +219,25 @@ let
       cargoExtraArgs = "${locked} ${lib.escapeShellArgs defaults.deps}";
     };
     package = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoBuildExtraArgs = cargoArgsOr "package" cargoArgs;
     };
     packageBase = _: perBuilder.package [ ];
     clippy = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoClippyExtraArgs = cargoArgsOr "clippy" cargoArgs;
     };
     check = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoCheckExtraArgs = cargoArgsOr "check" cargoArgs;
     };
     testBuild = _: {
-      cargoExtraArgs = locked;
       cargoNextestExtraArgs = "--no-run ${cargoArgsOr "testBuild" [ ]}";
     };
     nextest = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoNextestExtraArgs = cargoArgsOr "nextest" cargoArgs;
     };
     doctest = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoTestExtraArgs = cargoArgsOr "doctest" cargoArgs;
     };
     doc = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoDocExtraArgs =
         let
           withoutNoDeps = lib.remove "--no-deps";
@@ -263,12 +251,10 @@ let
         args = llvmCovArgs cargoArgs;
       in
       {
-        cargoExtraArgs = locked;
         cargoLlvmCovCommand = args.command;
         cargoLlvmCovExtraArgs = "--no-report ${lib.escapeShellArgs args.test}";
       };
     tarpaulin = cargoArgs: {
-      cargoExtraArgs = locked;
       cargoTarpaulinExtraArgs = "--skip-clean --out xml --out html --output-dir $out ${cargoArgsOr "tarpaulin" cargoArgs}";
     };
   };
@@ -305,10 +291,11 @@ in
   craneArgs =
     builder:
     { profile, cargoArgs }:
-    perBuilder.${builder} cargoArgs
-    // {
+    {
+      cargoExtraArgs = locked;
       CARGO_PROFILE = craneProfile (checkedProfile profile);
     }
+    // perBuilder.${builder} cargoArgs
     // incrementalAttrs builder profile
     // devPackageAttrs builder profile
     // devRemapAttrs builder profile
