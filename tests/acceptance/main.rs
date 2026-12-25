@@ -17,9 +17,10 @@ mod run;
 mod support;
 
 use std::fs;
+use std::process::Command;
 use std::thread;
 
-use support::{Outcome, Repo, call_in, git, unique_stamp};
+use support::{BINARY, Outcome, Repo, call_in, git, run_in, unique_stamp};
 
 #[test]
 #[ignore = "needs a Nix daemon"]
@@ -48,6 +49,7 @@ fn test_selects_a_member() {
 fn concurrent_calls_for_one_run_build_it_once() {
     let stamp = unique_stamp();
     let repos = [Repo::new(), Repo::new()];
+    let runtime = tempfile::tempdir().expect("temporary directory");
 
     for repo in &repos {
         repo.add_comment(stamp);
@@ -56,7 +58,15 @@ fn concurrent_calls_for_one_run_build_it_once() {
     let outcomes: Vec<Outcome> = thread::scope(|scope| {
         let calls: Vec<_> = repos
             .iter()
-            .map(|repo| scope.spawn(|| repo.call_verbose(&["test", "-p", "leaf"])))
+            .map(|repo| {
+                scope.spawn(|| {
+                    run_in(
+                        &repo.workspace(),
+                        Command::new(BINARY).env("XDG_RUNTIME_DIR", runtime.path()),
+                        &["test", "-v", "-p", "leaf"],
+                    )
+                })
+            })
             .collect();
 
         calls
