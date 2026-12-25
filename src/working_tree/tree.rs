@@ -120,13 +120,11 @@ impl WorkingTree {
 
     fn open_from(mut git: Command) -> Result<Option<Self>> {
         let output =
-            process::output(without_repository(&mut git).args(["rev-parse", "--show-toplevel"]))?;
+            process::output(as_nix_reads(&mut git).args(["rev-parse", "--show-toplevel"]))?;
 
         match output.status.code() {
             Some(0) => Ok(Some(Self {
-                root: PathBuf::from(OsStr::from_bytes(
-                    output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout),
-                )),
+                root: path_line(&output.stdout),
             })),
             Some(GIT_FATAL) => Ok(None),
             _ => bail!(
@@ -147,7 +145,7 @@ impl WorkingTree {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new("git");
-        without_repository(&mut command)
+        as_nix_reads(&mut command)
             .arg("-C")
             .arg(&self.root)
             .args(args);
@@ -305,29 +303,24 @@ impl WorkingTree {
         yes_or_no(&output, "cannot ask whether git tracks a file")
     }
 
-    /// The directory under the git directory that holds the links and records
-    /// of `crane-cargo`.
-    pub(crate) fn crane_cargo_dir(&self) -> Result<PathBuf> {
+    /// The git directory of this working tree.
+    pub(crate) fn git_dir(&self) -> Result<PathBuf> {
         let output = self.git(["rev-parse", "--absolute-git-dir"])?;
 
-        Ok(PathBuf::from(process::text(&output)).join("crane-cargo"))
+        Ok(path_line(&output))
     }
 
-    /// The `crane-cargo` directory of each worktree of the repository, this one
-    /// included, whether or not it exists.
-    pub(crate) fn worktree_crane_cargo_dirs(&self) -> Result<Vec<PathBuf>> {
+    /// The git directory of each worktree of the repository, this one included.
+    pub(crate) fn worktree_git_dirs(&self) -> Result<Vec<PathBuf>> {
         let output = self.git(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let common = PathBuf::from(process::text(&output));
+        let common = path_line(&output);
         let linked = fs::read_dir(common.join("worktrees"))
             .into_iter()
             .flatten()
             .flatten()
             .map(|entry| entry.path());
 
-        Ok(iter::once(common)
-            .chain(linked)
-            .map(|git_dir| git_dir.join("crane-cargo"))
-            .collect())
+        Ok(iter::once(common).chain(linked).collect())
     }
 }
 
@@ -348,12 +341,14 @@ pub(crate) fn seen_by_build(paths: &[PathBuf], entries: &[PathBuf]) -> Vec<PathB
         .collect()
 }
 
-fn without_repository(command: &mut Command) -> &mut Command {
+// Makes git see the repository as nix does. A replace ref would also let the
+// repository fake which commits `HEAD` descends from.
+fn as_nix_reads(command: &mut Command) -> &mut Command {
     for name in REPOSITORY_VARIABLES {
         command.env_remove(name);
     }
 
-    command
+    command.env("GIT_NO_REPLACE_OBJECTS", "1")
 }
 
 fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
@@ -362,6 +357,14 @@ fn yes_or_no(output: &Output, failure: &str) -> Result<bool> {
         Some(1) => Ok(false),
         _ => bail!("{failure}: {}", process::text(&output.stderr)),
     }
+}
+
+// The one path git printed, byte for byte: a name need not be UTF-8 and may end
+// in a space.
+fn path_line(output: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(
+        output.strip_suffix(b"\n").unwrap_or(output),
+    ))
 }
 
 fn split_nul(output: &[u8]) -> Vec<PathBuf> {
@@ -439,7 +442,48 @@ mod tests {
     }
 
     #[test]
-    fn every_worktree_has_its_crane_cargo_directory_listed() {
+    fn a_replace_ref_does_not_make_a_commit_an_ancestor() {
+        let (_dir, tree) = initialised();
+        let first = commit(&tree, "first");
+
+        git(&tree, &["checkout", "--quiet", "-b", "side"]);
+        let sibling = commit(&tree, "on the side branch");
+
+        git(&tree, &["checkout", "--quiet", "-"]);
+        let head = commit(&tree, "second");
+        let parents = [head.as_str(), first.as_str(), sibling.as_str()];
+
+        git(&tree, &[&["replace", "--graft"][..], &parents].concat());
+
+        assert_eq!(tree.commits_since(&sibling).expect("count"), None);
+    }
+
+    #[test]
+    fn a_git_directory_keeps_the_exact_bytes_of_its_path() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let base = fs::canonicalize(dir.path()).expect("resolve the directory");
+        let tree = WorkingTree {
+            root: base.join(OsStr::from_bytes(b"work\xff")),
+        };
+        let git_dir = base.join(OsStr::from_bytes(b"git\xff "));
+
+        fs::create_dir(&tree.root).expect("create a directory");
+        let separate = [OsStr::new("init"), OsStr::new("--separate-git-dir")];
+        let status = tree
+            .command(separate.into_iter().chain([git_dir.as_os_str()]))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .expect("start git")
+            .status;
+
+        assert!(status.success(), "git init");
+        assert_eq!(tree.git_dir().expect("a directory"), git_dir);
+        assert_eq!(tree.worktree_git_dirs().expect("list them"), [git_dir]);
+    }
+
+    #[test]
+    fn every_worktree_has_its_git_directory_listed() {
         let (dir, main) = tracked_file();
 
         git(&main, &["worktree", "add", "--quiet", "linked"]);
@@ -447,10 +491,10 @@ mod tests {
         let linked = WorkingTree {
             root: dir.path().join("linked"),
         };
-        let own = |tree: &WorkingTree| tree.crane_cargo_dir().expect("a directory");
+        let own = |tree: &WorkingTree| tree.git_dir().expect("a directory");
 
         for tree in [&main, &linked] {
-            let dirs = tree.worktree_crane_cargo_dirs().expect("list them");
+            let dirs = tree.worktree_git_dirs().expect("list them");
 
             assert_eq!(dirs, [own(&main), own(&linked)]);
         }

@@ -5,8 +5,8 @@ use std::fs;
 use serde_json::Value;
 
 use crate::support::{
-    Outcome, Repo, TEST_BUILD, base_link, call_in, git, plant_stale_link, record_file, record_json,
-    short, tool, unique_stamp,
+    Outcome, Repo, TEST_BUILD, call_in, git, git_dir_file, plant_stale_link, record_file,
+    record_json, short, tool, unique_stamp,
 };
 
 const CLIPPY: &str = "clippy-dev-base";
@@ -113,7 +113,7 @@ fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
         record_json(&repo, TEST_BUILD)["revision"],
         repo.head().as_str()
     );
-    assert!(base_link(&repo, TEST_BUILD).exists());
+    assert!(git_dir_file(&repo, TEST_BUILD).exists());
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn a_dirty_first_call_builds_the_base_at_head_and_records_it() {
     assert_eq!(outcome.base_notes(), 1, "{}", outcome.all());
 
     assert_eq!(record_json(&repo, TEST_BUILD)["revision"], head.as_str());
-    assert!(base_link(&repo, TEST_BUILD).exists());
+    assert!(git_dir_file(&repo, TEST_BUILD).exists());
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn base_none_leaves_the_record_and_the_link_alone() {
     let repo = Repo::new();
     repo.call(&["test"]).assert_success();
     let kept = fs::read(record_file(&repo, TEST_BUILD)).expect("read the record");
-    let linked = fs::read_link(base_link(&repo, TEST_BUILD)).expect("read the link");
+    let linked = fs::read_link(git_dir_file(&repo, TEST_BUILD)).expect("read the link");
     repo.add_comment(unique_stamp());
     repo.commit_all("edit");
 
@@ -282,7 +282,7 @@ fn base_none_leaves_the_record_and_the_link_alone() {
 
     assert_eq!(fs::read(record_file(&repo, TEST_BUILD)).ok(), Some(kept));
     assert_eq!(
-        fs::read_link(base_link(&repo, TEST_BUILD)).ok(),
+        fs::read_link(git_dir_file(&repo, TEST_BUILD)).ok(),
         Some(linked)
     );
 }
@@ -537,6 +537,35 @@ fn a_new_worktree_uses_the_base_of_another_and_a_clean_test_runs_the_check() {
         .assert_success()
         .assert_contains(&format!("building '{run}'"))
         .assert_lacks("workspace base");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_worktree_keeps_its_own_record_and_the_main_one_finds_its_base() {
+    let repo = Repo::new();
+    let worktree = repo.worktree("side");
+    let recorded = commit_an_edit(&worktree);
+
+    worktree.call(&["test"]).assert_success();
+
+    assert!(!record_file(&repo, TEST_BUILD).exists());
+    assert_eq!(
+        record_json(&worktree, TEST_BUILD)["revision"],
+        recorded.as_str()
+    );
+
+    git(repo.root(), &["merge", "--quiet", "--ff-only", "side"]);
+    commit_an_edit(&repo);
+    repo.add_comment(unique_stamp());
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_contains(&using(&recorded));
+    assert_eq!(
+        record_json(&worktree, TEST_BUILD)["revision"],
+        recorded.as_str()
+    );
+    assert!(record_file(&repo, TEST_BUILD).is_file());
 }
 
 #[test]

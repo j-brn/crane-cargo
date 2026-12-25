@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::cache_dir;
 use crate::derivation::Derivation;
 
 impl Derivation {
@@ -59,21 +60,13 @@ pub(crate) fn lock(runs: &[Derivation]) -> Result<Vec<File>> {
 }
 
 fn lock_directories() -> Vec<PathBuf> {
-    let absolute = |name: &str| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
+    let variable = |name: &str| env::var_os(name);
 
-    [
-        absolute("XDG_RUNTIME_DIR"),
-        absolute("XDG_CACHE_HOME"),
-        absolute("HOME").map(|home| home.join(".cache")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|directory| directory.join("crane-cargo"))
-    .collect()
+    cache_dir::absolute_variable("XDG_RUNTIME_DIR", &variable)
+        .into_iter()
+        .chain(cache_dir::cache_dirs(&variable))
+        .map(|directory| directory.join(cache_dir::DIR_NAME))
+        .collect()
 }
 
 fn lock_in(runs: &[Derivation], directories: &[PathBuf]) -> Result<Vec<File>> {

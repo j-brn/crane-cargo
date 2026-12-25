@@ -9,7 +9,9 @@ A `cargoToml` path in `commonArgs` makes the dependency base depend on the raw m
 
 ## Choosing a base
 
-`test`, `build`, `run` and `clippy` pick a workspace base themselves and print a note naming it. The command keeps one recorded base per base kind and profile under `.git/crane-cargo/`, with a link that holds it in the Nix store. The base kind is `test-build` for `test`, `build` and `run`, and `clippy` for `clippy`. `check` and `doc` always start from the dependency base. `llvm-cov` and `tarpaulin` inherit no compiled artifacts and compile in their own target directory. Each worktree has its own recorded bases, and a call also reads those of the other worktrees.
+`test`, `build`, `run` and `clippy` pick a workspace base themselves and print a note naming it. The command keeps one recorded base per base kind and profile: a record in the [cache directory](command.md#reusing-the-plan), and a link under `crane-cargo/` in the git directory that holds the base in the Nix store. The base kind is `test-build` for `test`, `build` and `run`, and `clippy` for `clippy`. `check` and `doc` always start from the dependency base. `llvm-cov` and `tarpaulin` inherit no compiled artifacts and compile in their own target directory. Each worktree has its own recorded bases, and a call also reads those of the other worktrees.
+
+The records are outside the repository so that a record planted in it is never used. Someone who can write the git directory can still influence a call in other ways, for example through git's configuration. A call only creates and removes the links and never takes a base from one. Without a cache directory, a call reads and writes no record, so none of the recorded bases below is used.
 
 On a clean tree a call first plans without a workspace base, which is the plan `nix flake check` builds. It runs that plan when its runs are already built, or when it is the tree's own build, as for `test` and `clippy` without arguments. Such a call builds what the check needs, so the first one after a commit compiles the whole workspace. In a member directory the call selects that member, which counts as an argument.
 

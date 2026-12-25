@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use crate::after_run::{self, AfterRun};
 use crate::base_candidates::{self, Search};
 use crate::base_choice::{self, Chosen};
+use crate::cache_dir::RecordRoot;
 use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
@@ -30,7 +31,9 @@ struct Call {
     flake_dir: FlakeDir,
     workspace: Workspace,
     system: String,
-    crane_cargo_dir: PathBuf,
+    link_dir: PathBuf,
+    record_root: RecordRoot,
+    record_dir: Option<PathBuf>,
     plans: RecordedPlans,
     binary: Option<Binary>,
 }
@@ -75,7 +78,9 @@ struct Project {
     tree: WorkingTree,
     flake_dir: FlakeDir,
     system: String,
-    crane_cargo_dir: PathBuf,
+    link_dir: PathBuf,
+    record_root: RecordRoot,
+    record_dir: Option<PathBuf>,
     plans: RecordedPlans,
 }
 
@@ -90,8 +95,10 @@ fn project(force: bool) -> Result<Option<Project>> {
     };
     let config = nix::config()?;
     let system = nix::system_in(&config)?;
-    let crane_cargo_dir = tree.crane_cargo_dir()?;
-    let plans = RecordedPlans::new(&crane_cargo_dir, &config);
+    let git_dir = tree.git_dir()?;
+    let record_root = RecordRoot::of_user();
+    let record_dir = record_root.dir(&git_dir);
+    let plans = RecordedPlans::new(record_dir.as_deref().ok(), &config);
     let live = Live::new(&tree, &flake_dir);
     let offer = if !force && plans.holds_plan_for_content(&live, flake_dir.relative()) {
         Offer::Offered
@@ -102,7 +109,15 @@ fn project(force: bool) -> Result<Option<Project>> {
     match offer {
         Offer::Offered => Ok(Some(Project {
             plans,
-            crane_cargo_dir,
+            link_dir: git_dir.join("crane-cargo"),
+            record_root,
+            record_dir: record_dir
+                .inspect_err(|error| {
+                    let reason = printable(&format!("{error:#}"));
+
+                    eprintln!("warning: running without records: {reason}");
+                })
+                .ok(),
             tree,
             flake_dir,
             system,
@@ -185,7 +200,9 @@ impl Call {
             flake_dir: project.flake_dir,
             workspace,
             system: project.system,
-            crane_cargo_dir: project.crane_cargo_dir,
+            link_dir: project.link_dir,
+            record_root: project.record_root,
+            record_dir: project.record_dir,
             plans: project.plans,
             binary,
         })
@@ -277,7 +294,12 @@ impl Call {
         let Some(kind) = BaseKind::of(self.subcommand) else {
             return base_choice::without(evaluate);
         };
-        let files = BaseFiles::new(&self.crane_cargo_dir, kind, &request.profile);
+        let files = BaseFiles::new(
+            &self.link_dir,
+            self.record_dir.as_deref(),
+            kind,
+            &request.profile,
+        );
 
         match &self.own.base {
             BaseFlag::Revision(base) => base_choice::explicit(&self.tree, files, base, evaluate),
@@ -287,6 +309,7 @@ impl Call {
                     flake_dir: &self.flake_dir,
                     cargo_lock: self.workspace.root.join("Cargo.lock"),
                     plans: &self.plans,
+                    record_root: &self.record_root,
                     kind,
                     profile: &request.profile,
                     files,
@@ -335,7 +358,7 @@ impl Call {
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<Option<Command>> {
         let chosen = chosen.build_artifacts(
-            &self.crane_cargo_dir,
+            &self.link_dir,
             self.subcommand,
             &self.parsed.profile,
             |base| self.evaluate(request, base),

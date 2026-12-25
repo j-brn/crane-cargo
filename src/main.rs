@@ -4,6 +4,7 @@
 mod after_run;
 mod base_candidates;
 mod base_choice;
+mod cache_dir;
 mod call;
 mod cargo_args;
 mod cli;

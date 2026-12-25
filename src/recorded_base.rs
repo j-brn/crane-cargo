@@ -121,17 +121,26 @@ fn nearest_first<F: Fn(&Derivation) -> bool>(
 /// The record file and the base link of one base kind and profile.
 pub(crate) struct BaseFiles {
     link: PathBuf,
-    file: PathBuf,
+    file_name: String,
+    file: Option<PathBuf>,
 }
 
 impl BaseFiles {
-    /// The files of the recorded base of `kind` in `profile`, kept in `dir`.
-    pub(crate) fn new(dir: &Path, kind: BaseKind, profile: &str) -> Self {
+    /// The files of the recorded base of `kind` in `profile`: the link in
+    /// `link_dir` and the record in `record_dir`, when the call has one.
+    pub(crate) fn new(
+        link_dir: &Path,
+        record_dir: Option<&Path>,
+        kind: BaseKind,
+        profile: &str,
+    ) -> Self {
         let name = format!("{}-{profile}-base", kind.name());
+        let file_name = format!("{name}.json");
 
         Self {
-            link: dir.join(&name),
-            file: dir.join(format!("{name}.json")),
+            link: link_dir.join(name),
+            file: record_dir.map(|dir| dir.join(&file_name)),
+            file_name,
         }
     }
 
@@ -143,10 +152,10 @@ impl BaseFiles {
     /// The recorded base; an absent, unreadable or malformed record reads as
     /// empty.
     pub(crate) fn read(&self) -> BaseRecord {
-        record_file::read_or_default(&self.file)
+        record_file::read_or_default(self.file.as_deref())
     }
 
-    /// The usable records of this base kind and profile in the `crane-cargo`
+    /// The usable records of this base kind and profile in the record
     /// directories `dirs`, without those at `known`, nearest to `HEAD` of
     /// `tree` first. It only reads them, and asks the store about one when it
     /// is taken.
@@ -156,13 +165,10 @@ impl BaseFiles {
         tree: &WorkingTree,
         known: Option<&Commit>,
     ) -> impl Iterator<Item = (Commit, Derivation)> + use<> {
-        let name = self
-            .file
-            .file_name()
-            .expect("the record file is named for its kind and profile");
         let records = dirs
             .iter()
-            .map(|dir| record_file::read_or_default::<BaseRecord>(&dir.join(name)))
+            .map(|dir| dir.join(&self.file_name))
+            .map(|file| record_file::read_or_default::<BaseRecord>(Some(&file)))
             .filter(|record| record.revision.as_ref() != known)
             .collect();
 
@@ -201,7 +207,7 @@ impl BaseFiles {
     }
 
     fn write(&self, record: &BaseRecord) {
-        if let Err(error) = record_file::replace(&self.file, record) {
+        if let Err(error) = record_file::replace(self.file.as_deref(), record) {
             eprintln!("warning: cannot record the workspace base: {error:#}");
         }
     }
@@ -211,6 +217,7 @@ impl BaseFiles {
 mod tests {
     use std::cell::Cell;
     use std::fs;
+    use std::path::Path;
 
     use super::{BaseFiles, BaseKind, BaseRecord, nearest_first};
     use crate::derivation::Derivation;
@@ -223,9 +230,18 @@ mod tests {
 
     fn files() -> (tempfile::TempDir, BaseFiles) {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let files = BaseFiles::new(&dir.path().join("crane-cargo"), BaseKind::Clippy, "dev");
+        let files = BaseFiles::new(
+            &dir.path().join("links"),
+            Some(&dir.path().join("records")),
+            BaseKind::Clippy,
+            "dev",
+        );
 
         (dir, files)
+    }
+
+    fn file(files: &BaseFiles) -> &Path {
+        files.file.as_deref().expect("a record file")
     }
 
     #[test]
@@ -244,12 +260,8 @@ mod tests {
                 failed: None,
             }
         );
-        assert!(
-            dir.path()
-                .join("crane-cargo/clippy-dev-base.json")
-                .is_file()
-        );
-        assert_eq!(files.link(), dir.path().join("crane-cargo/clippy-dev-base"));
+        assert!(dir.path().join("records/clippy-dev-base.json").is_file());
+        assert_eq!(files.link(), dir.path().join("links/clippy-dev-base"));
     }
 
     #[test]
@@ -276,7 +288,7 @@ mod tests {
         assert_eq!(files.read(), BaseRecord::default());
 
         files.keep(&Commit::repeating('1'), &derivation());
-        fs::write(&files.file, "{\"revision\":").expect("write the record");
+        fs::write(file(&files), "{\"revision\":").expect("write the record");
 
         assert_eq!(files.read(), BaseRecord::default());
     }
@@ -285,11 +297,11 @@ mod tests {
     fn a_revision_must_be_a_full_hexadecimal_hash() {
         let (_dir, files) = files();
         let derivation = serde_json::to_string(&derivation()).expect("serialise");
-        fs::create_dir_all(files.file.parent().expect("a parent")).expect("create directory");
+        fs::create_dir_all(file(&files).parent().expect("a parent")).expect("create directory");
 
         for revision in ["HEAD", &"g".repeat(40), &"A".repeat(40), &"a".repeat(39)] {
             let text = format!("{{\"revision\":\"{revision}\",\"derivation\":{derivation}}}");
-            fs::write(&files.file, text).expect("write the record");
+            fs::write(file(&files), text).expect("write the record");
 
             assert_eq!(files.read(), BaseRecord::default(), "{revision}");
         }

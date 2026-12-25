@@ -1,10 +1,14 @@
 //! Calls that reuse the plan an earlier call recorded for the same content.
 
 use std::fs;
+use std::process::Command;
 
 use serde_json::Value;
 
-use crate::support::{Repo, git, plans_file, plans_json, tool, unique_stamp};
+use crate::support::{
+    BINARY, Repo, TEST_BUILD, git, git_dir_file, plans_file, plans_json, record_dir_in,
+    record_json, run_in, short, tool, unique_stamp,
+};
 
 const MARKER: &str = "marked by the test";
 const USED: &str = "note: marked by the test";
@@ -216,4 +220,113 @@ fn git_index_file_naming_the_default_index_uses_the_recorded_plan() {
     repo.call_with_index(&other, &["check"])
         .assert_success()
         .assert_lacks(USED);
+}
+
+/// Writes `record` as `name` into the git directory and removes every record
+/// in the cache.
+fn plant(repo: &Repo, name: &str, record: &Value) {
+    let records = plans_file(repo)
+        .parent()
+        .expect("a record directory")
+        .to_owned();
+
+    fs::remove_dir_all(records).expect("remove the records");
+    let planted = git_dir_file(repo, &format!("{name}.json"));
+
+    fs::create_dir_all(planted.parent().expect("a parent")).expect("create directory");
+    fs::write(planted, record.to_string()).expect("plant the record");
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_plan_planted_in_the_git_directory_is_ignored() {
+    let repo = Repo::new();
+
+    repo.call(&["check"]).assert_success();
+    let recorded = plans_json(&repo);
+    let clippy = format!(".#checks.{}.clippy.drvPath", repo.system());
+    let other = tool(repo.root(), "nix", &["eval", "--raw", &clippy]);
+    let mut planted = recorded.clone();
+    let plan = &mut planted["plans"][0]["plan"];
+
+    assert_ne!(plan["runs"], Value::from(vec![other.clone()]));
+    plan["runs"] = vec![other].into();
+    plan["notes"] = vec![MARKER].into();
+    plant(&repo, "plans", &planted);
+
+    repo.call(&["check"]).assert_success().assert_lacks(USED);
+
+    assert_eq!(
+        plans_json(&repo)["plans"][0]["plan"],
+        recorded["plans"][0]["plan"]
+    );
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_base_record_planted_in_the_git_directory_is_ignored() {
+    let repo = Repo::new();
+    let older = repo.head();
+
+    repo.call(&["test"]).assert_success();
+    let mut planted = record_json(&repo, TEST_BUILD);
+    let other = plans_json(&repo)["plans"][0]["plan"]["runs"][0].clone();
+
+    assert_ne!(planted["derivation"], other);
+    planted["derivation"] = other;
+    repo.add_comment(unique_stamp());
+    repo.commit_all("edit");
+    let head = repo.head();
+
+    repo.add_comment(unique_stamp());
+    plant(&repo, TEST_BUILD, &planted);
+
+    repo.call(&["test", "-p", "leaf"])
+        .assert_success()
+        .assert_automatic_base(&head)
+        .assert_lacks(&format!("the workspace base at {}", short(&older)));
+
+    assert_eq!(record_json(&repo, TEST_BUILD)["revision"], head.as_str());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn a_relative_cache_variable_falls_back_to_the_home_directory() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().expect("temporary directory");
+    let mut command = Command::new(BINARY);
+
+    command
+        .env("XDG_CACHE_HOME", "relative")
+        .env("HOME", home.path());
+
+    run_in(&repo.workspace(), &mut command, &["check"]).assert_success();
+
+    let records = record_dir_in(&home.path().join(".cache"), &repo);
+
+    assert!(records.join("plans.json").is_file());
+    assert!(!plans_file(&repo).exists());
+    assert!(!repo.workspace().join("relative").exists());
+}
+
+#[test]
+#[ignore = "needs a Nix daemon"]
+fn without_a_cache_directory_a_call_warns_once_and_records_nothing() {
+    let repo = Repo::new();
+    let mut command = Command::new(BINARY);
+
+    command.env("XDG_CACHE_HOME", "relative").env_remove("HOME");
+
+    let outcome = run_in(&repo.workspace(), &mut command, &["test"]);
+
+    outcome.assert_success();
+    assert_eq!(
+        outcome.all().matches("running without records").count(),
+        1,
+        "{}",
+        outcome.all()
+    );
+    assert!(!git_dir_file(&repo, "plans.json").exists());
+    assert!(!git_dir_file(&repo, &format!("{TEST_BUILD}.json")).exists());
+    assert!(!repo.workspace().join("relative").exists());
 }

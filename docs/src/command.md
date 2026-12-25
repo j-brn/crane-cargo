@@ -33,13 +33,17 @@ A call records the plan it evaluates. A later call reuses it and skips the evalu
 
 Otherwise the plan is evaluated again: after a commit, after an edit to a tracked file, and when the Nix configuration changes, for example through `NIX_REMOTE`, `NIX_CONFIG`, `SSL_CERT_FILE` or `NIX_PATH`. It is evaluated on every call, and not recorded, when `flake.lock` is not tracked, when an input is a dirty local git repository, when the root has a `.gitmodules` file, when the repository has no commit, and inside the hooks of `git commit -a` and `git commit <path>`.
 
-The recorded plans are in `.git/crane-cargo/plans.json`. Each worktree has its own. `--evaluate` evaluates again and records the new plan.
+The recorded plans are in the cache directory, in `crane-cargo/records/<git directory>/plans.json`. The cache directory is `$XDG_CACHE_HOME` when that is an absolute path, and otherwise `$HOME/.cache`. The `<git directory>` part is the absolute path of the git directory without its leading slash, so each worktree has its own plans. `--evaluate` evaluates again and records the new plan.
+
+The records are outside the repository so that a record planted in it is never used. crane-cargo reads no record from the git directory. Someone who can write the git directory can still influence a call in other ways, for example through git's configuration. When neither variable gives an absolute path, a call warns, evaluates, and records nothing.
 
 In these cases git does not see a change, so the plan is reused and the build uses the earlier source until `--evaluate` replaces it:
 
 - Git compares files after their clean filter (`autocrlf`, `ident`, Git LFS or a custom one), so two files that are equal after the filter count as the same. The filter runs on changed files on each call.
 - Git hides edits to files marked assume-unchanged or skip-worktree, to files outside a sparse checkout, and to file modes under `core.fileMode=false`.
 - With `core.trustctime=false` or `core.checkStat=minimal`, an edit that keeps the size and restores the modification time is not seen.
+
+A plan recorded while such an edit was in place stays in use after the edit is gone, until `--evaluate` replaces it.
 
 ## Selection under `test`
 

@@ -128,18 +128,18 @@ fn recordable(
 /// asked for, and the content of the call, taken once and kept until
 /// forgotten.
 pub(crate) struct RecordedPlans {
-    file: PathBuf,
+    file: Option<PathBuf>,
     header: String,
     has_unlocked_input: RefCell<Option<(Content, bool)>>,
     content: RefCell<Option<Option<Content>>>,
 }
 
 impl RecordedPlans {
-    /// The plans kept in `dir`, the `crane-cargo` directory under the git
-    /// directory, valid for the Nix configuration `config`.
-    pub(crate) fn new(dir: &Path, config: &str) -> Self {
+    /// The plans kept in the record directory `dir`, if the call has one,
+    /// valid for the Nix configuration `config`.
+    pub(crate) fn new(dir: Option<&Path>, config: &str) -> Self {
         Self {
-            file: dir.join(FILE_NAME),
+            file: dir.map(|dir| dir.join(FILE_NAME)),
             header: digest(config),
             has_unlocked_input: RefCell::new(None),
             content: RefCell::new(None),
@@ -258,7 +258,7 @@ impl RecordedPlans {
     }
 
     fn read(&self) -> PlanRecord {
-        let record: PlanRecord = record_file::read_or_default(&self.file);
+        let record: PlanRecord = record_file::read_or_default(self.file.as_deref());
 
         if record.nix_config == self.header {
             return record;
@@ -296,7 +296,7 @@ impl RecordedPlans {
         file.plans.insert(0, entry);
         file.plans.truncate(LIMIT);
 
-        if let Err(error) = record_file::replace(&self.file, &file) {
+        if let Err(error) = record_file::replace(self.file.as_deref(), &file) {
             eprintln!("warning: cannot record the plan: {error:#}");
         }
     }
@@ -342,9 +342,20 @@ mod tests {
         }
     }
 
+    fn noted() -> Plan {
+        Plan {
+            notes: vec!["a note".into()],
+            ..Plan::sample()
+        }
+    }
+
+    fn file(plans: &RecordedPlans) -> &Path {
+        plans.file.as_deref().expect("a record file")
+    }
+
     fn plans() -> (tempfile::TempDir, RecordedPlans) {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let plans = RecordedPlans::new(&dir.path().join("crane-cargo"), "config");
+        let plans = RecordedPlans::new(Some(&dir.path().join("crane-cargo")), "config");
 
         (dir, plans)
     }
@@ -415,10 +426,7 @@ mod tests {
         plans.evaluate(checks, &key("e"), None, force, || {
             evaluations.set(evaluations.get() + 1);
 
-            Ok(Plan {
-                notes: vec!["a note".into()],
-                ..Plan::sample()
-            })
+            Ok(noted())
         })
     }
 
@@ -428,7 +436,7 @@ mod tests {
         let one = content('1', Some('2'));
         let root = Path::new("");
         let held = |config: &str, checks: &Fake, flake_dir: &Path| {
-            RecordedPlans::new(&dir.path().join("crane-cargo"), config)
+            RecordedPlans::new(Some(&dir.path().join("crane-cargo")), config)
                 .holds_plan_for_content(checks, flake_dir)
         };
 
@@ -470,17 +478,7 @@ mod tests {
         let (_dir, plans) = plans();
         let one = content('1', None);
 
-        plans.keep(
-            entry(
-                one.clone(),
-                "e",
-                Plan {
-                    notes: vec!["a note".into()],
-                    ..Plan::sample()
-                },
-            ),
-            None,
-        );
+        plans.keep(entry(one.clone(), "e", noted()), None);
 
         let back = found(&plans, &one, &key("e")).expect("a hit");
 
@@ -549,8 +547,8 @@ mod tests {
         let one = content('1', None);
         let good = entry(one.clone(), "e", Plan::sample());
         let write = |text: String| {
-            fs::create_dir_all(plans.file.parent().expect("a parent")).expect("create directory");
-            fs::write(&plans.file, text).expect("write the file");
+            fs::create_dir_all(file(&plans).parent().expect("a parent")).expect("create directory");
+            fs::write(file(&plans), text).expect("write the file");
         };
         let whole = |header: &str, entries: serde_json::Value| {
             json!({"nixConfig": header, "plans": entries}).to_string()
@@ -569,7 +567,7 @@ mod tests {
             assert!(found(&plans, &one, &key("e")).is_none());
 
             plans.keep(entry(content('2', None), "f", Plan::sample()), None);
-            let file: PlanRecord = record_file::read_or_default(&plans.file);
+            let file: PlanRecord = record_file::read_or_default(Some(file(&plans)));
 
             assert_eq!(file.nix_config, plans.header);
             assert_eq!(file.plans.len(), 1);
@@ -629,12 +627,12 @@ mod tests {
         let evaluations = Cell::new(0);
 
         evaluated(&plans, &checks, false, &evaluations).expect("a plan");
-        let written = fs::read(&plans.file).expect("a file");
+        let written = fs::read(file(&plans)).expect("a file");
         let again = evaluated(&plans, &checks, false, &evaluations).expect("a plan");
 
         assert_eq!(evaluations.get(), 1);
         assert_eq!(again.notes, ["a note"]);
-        assert_eq!(fs::read(&plans.file).expect("a file"), written);
+        assert_eq!(fs::read(file(&plans)).expect("a file"), written);
         assert_eq!(checks.asked.get(), 1);
     }
 
@@ -666,7 +664,7 @@ mod tests {
         let result = plans.evaluate(&checks, &key("e"), None, false, || bail!("nix eval failed"));
 
         assert!(result.is_err());
-        assert!(!plans.file.exists());
+        assert!(!file(&plans).exists());
     }
 
     #[test]
@@ -683,7 +681,7 @@ mod tests {
 
             evaluated(&plans, &checks, false, &evaluations).expect("a plan");
 
-            assert!(!plans.file.exists());
+            assert!(!file(&plans).exists());
         }
 
         assert_eq!(evaluations.get(), 3);
@@ -712,7 +710,7 @@ mod tests {
             evaluated(&plans, &checks, false, &evaluations).expect("a plan");
         }
 
-        assert!(!plans.file.exists());
+        assert!(!file(&plans).exists());
     }
 
     #[test]
@@ -776,7 +774,7 @@ mod tests {
         let checks = Fake::steady(content('1', None));
         let evaluations = Cell::new(0);
 
-        fs::create_dir_all(&plans.file).expect("a directory in place of the file");
+        fs::create_dir_all(file(&plans)).expect("a directory in place of the file");
 
         let plan = evaluated(&plans, &checks, false, &evaluations).expect("a plan");
 

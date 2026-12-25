@@ -6,6 +6,7 @@ use std::{iter, slice};
 
 use anyhow::{Error, Result};
 
+use crate::cache_dir::RecordRoot;
 use crate::derivation::Derivation;
 use crate::nix::{self, Plan};
 use crate::recorded_base::{BaseFiles, BaseKind};
@@ -56,6 +57,8 @@ pub(crate) struct Search<'a> {
     /// The `Cargo.lock` of the workspace.
     pub(crate) cargo_lock: PathBuf,
     pub(crate) plans: &'a RecordedPlans,
+    /// Where the other worktrees keep their recorded bases.
+    pub(crate) record_root: &'a RecordRoot,
     pub(crate) kind: BaseKind,
     pub(crate) profile: &'a str,
     /// The recorded base of this worktree.
@@ -102,7 +105,12 @@ impl Search<'_> {
         let tree = self.tree;
         let own_revision = own.as_ref().map(|own| own.revision.clone());
         let others = iter::once_with(|| {
-            let dirs = tree.worktree_crane_cargo_dirs().unwrap_or_default();
+            let dirs: Vec<PathBuf> = tree
+                .worktree_git_dirs()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|git_dir| self.record_root.dir(git_dir).ok())
+                .collect();
 
             self.files.usable_in(&dirs, tree, own_revision.as_ref())
         })

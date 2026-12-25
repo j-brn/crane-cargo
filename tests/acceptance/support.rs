@@ -8,6 +8,7 @@ use std::iter;
 use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -34,9 +35,11 @@ const REPOSITORY_VARIABLES: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 const PLANS: &str = "plans";
+const CACHE: &str = "fixture-cache";
 
 pub(crate) struct Repo {
-    dir: TempDir,
+    dir: Arc<TempDir>,
+    root: PathBuf,
     _library: Option<TempDir>,
 }
 
@@ -169,15 +172,16 @@ fn copy_tracked_files(from: &Path, to: &Path) {
     }
 }
 
-/// The link of the recorded base `name` in the repository.
-pub(crate) fn base_link(repo: &Repo, name: &str) -> PathBuf {
-    repo.root().join(".git/crane-cargo").join(name)
+/// The path of `name` in `crane-cargo/` under the git directory, where the links
+/// are.
+pub(crate) fn git_dir_file(repo: &Repo, name: &str) -> PathBuf {
+    repo.git_dir().join("crane-cargo").join(name)
 }
 
 /// Plants a link to a store path that no longer exists at `name` under the
-/// repository's `.git/crane-cargo`, and returns its path.
+/// repository's git directory, in `crane-cargo/`, and returns its path.
 pub(crate) fn plant_stale_link(repo: &Repo, name: &str) -> PathBuf {
-    let link = base_link(repo, name);
+    let link = git_dir_file(repo, name);
 
     fs::create_dir_all(link.parent().expect("a parent")).expect("create directory");
     unix_fs::symlink("/nix/store/stale", &link).expect("create link");
@@ -185,9 +189,19 @@ pub(crate) fn plant_stale_link(repo: &Repo, name: &str) -> PathBuf {
     link
 }
 
-/// The record file next to the link of the recorded base `name`.
+/// The record directory of the repository in the cache directory `cache`.
+pub(crate) fn record_dir_in(cache: &Path, repo: &Repo) -> PathBuf {
+    let git_dir = repo.git_dir();
+    let below = git_dir
+        .strip_prefix("/")
+        .expect("an absolute git directory");
+
+    cache.join("crane-cargo/records").join(below)
+}
+
+/// The record file of the recorded base `name`, in the fixture's cache.
 pub(crate) fn record_file(repo: &Repo, name: &str) -> PathBuf {
-    base_link(repo, &format!("{name}.json"))
+    record_dir_in(&repo.cache(), repo).join(format!("{name}.json"))
 }
 
 /// The record file `name` of the repository, read as JSON.
@@ -247,9 +261,16 @@ pub(crate) fn call_in(directory: &Path, args: &[&str]) -> Outcome {
     run_in(directory, &mut Command::new(BINARY), args)
 }
 
-/// Runs `command` with `args` in `directory` and without the user's git
-/// configuration.
+/// Runs `command` with `args` in `directory`, without the user's git
+/// configuration and, unless `command` sets `XDG_CACHE_HOME` itself, with the
+/// cache directory of the fixture around `directory`.
 pub(crate) fn run_in(directory: &Path, command: &mut Command, args: &[&str]) -> Outcome {
+    if command.get_envs().all(|(set, _)| set != "XDG_CACHE_HOME") {
+        command.env("XDG_CACHE_HOME", cache_around(directory));
+    }
+
+    command.env("NIX_CACHE_HOME", nix_cache());
+
     let output = without_repository(command)
         .args(args)
         .current_dir(directory)
@@ -258,6 +279,29 @@ pub(crate) fn run_in(directory: &Path, command: &mut Command, args: &[&str]) -> 
         .unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
 
     Outcome::new(&output)
+}
+
+fn cache_around(directory: &Path) -> PathBuf {
+    directory
+        .ancestors()
+        .map(|ancestor| ancestor.join(CACHE))
+        .find(|cache| cache.is_dir())
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join(CACHE))
+}
+
+// Where nix caches without the changed `XDG_CACHE_HOME`, so that it fetches
+// and evaluates no more than it would.
+fn nix_cache() -> PathBuf {
+    let absolute = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+
+    absolute("NIX_CACHE_HOME")
+        .or_else(|| absolute("XDG_CACHE_HOME").map(|cache| cache.join("nix")))
+        .or_else(|| absolute("HOME").map(|home| home.join(".cache/nix")))
+        .expect("a cache directory for nix")
 }
 
 /// Removes the inherited variables that select a git repository, except those
@@ -332,9 +376,12 @@ pub(crate) fn call_as_cargo_without_in(
 impl Repo {
     pub(crate) fn unlocked() -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
-        copy_tree(&Path::new(LIBRARY).join("tests/fixture"), dir.path());
+        let root = dir.path().join("repository");
 
-        let flake = dir.path().join("flake.nix");
+        fs::create_dir(dir.path().join(CACHE)).expect("create directory");
+        copy_tree(&Path::new(LIBRARY).join("tests/fixture"), &root);
+
+        let flake = root.join("flake.nix");
         let text = fs::read_to_string(&flake).expect("read flake");
         let library = tempfile::tempdir().expect("temporary directory");
         copy_tracked_files(Path::new(LIBRARY), library.path());
@@ -347,12 +394,13 @@ impl Repo {
         );
         fs::write(&flake, replaced).expect("write flake");
 
-        git(dir.path(), &["init", "--quiet"]);
-        git(dir.path(), &["add", "--all"]);
-        git(dir.path(), &["commit", "--quiet", "--message", "fixture"]);
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["add", "--all"]);
+        git(&root, &["commit", "--quiet", "--message", "fixture"]);
 
         Self {
-            dir,
+            dir: Arc::new(dir),
+            root,
             _library: Some(library),
         }
     }
@@ -418,19 +466,19 @@ impl Repo {
     }
 
     pub(crate) fn lock(&self) {
-        tool(self.dir.path(), "nix", &["flake", "lock"]);
-        git(self.dir.path(), &["add", "flake.lock"]);
+        tool(self.root(), "nix", &["flake", "lock"]);
+        git(self.root(), &["add", "flake.lock"]);
         git(
-            self.dir.path(),
+            self.root(),
             &["commit", "--quiet", "--message", "lock file"],
         );
     }
 
     /// A new worktree of the repository on the new branch `branch` at `HEAD`,
-    /// in a temporary directory of its own.
+    /// which shares the cache directory.
     pub(crate) fn worktree(&self, branch: &str) -> Self {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let path = dir.path().to_str().expect("the path is UTF-8");
+        let root = self.dir.path().join("worktrees").join(branch);
+        let path = root.to_str().expect("the path is UTF-8");
 
         git(
             self.root(),
@@ -438,13 +486,24 @@ impl Repo {
         );
 
         Self {
-            dir,
+            dir: Arc::clone(&self.dir),
+            root,
             _library: None,
         }
     }
 
     pub(crate) fn root(&self) -> &Path {
-        self.dir.path()
+        &self.root
+    }
+
+    /// The `XDG_CACHE_HOME` of the calls in this repository.
+    pub(crate) fn cache(&self) -> PathBuf {
+        self.dir.path().join(CACHE)
+    }
+
+    /// The git directory of this worktree.
+    pub(crate) fn git_dir(&self) -> PathBuf {
+        PathBuf::from(git(self.root(), &["rev-parse", "--absolute-git-dir"]).trim_end())
     }
 
     pub(crate) fn workspace(&self) -> PathBuf {

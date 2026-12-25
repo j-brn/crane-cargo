@@ -6,7 +6,7 @@ use std::process::Command;
 use std::thread;
 
 use crate::support::{
-    BINARY, Outcome, REAL_CARGO, Repo, TEST_BUILD, base_link, call_as_cargo_in, call_in,
+    BINARY, Outcome, REAL_CARGO, Repo, TEST_BUILD, call_as_cargo_in, call_in, git_dir_file,
     real_cargo, record_file, run_in,
 };
 
@@ -45,7 +45,10 @@ fn run_starts_the_binary_with_its_arguments_and_variables() {
 
     repo.call(&["test"]).assert_success();
 
-    for path in [record_file(&repo, TEST_BUILD), base_link(&repo, TEST_BUILD)] {
+    for path in [
+        record_file(&repo, TEST_BUILD),
+        git_dir_file(&repo, TEST_BUILD),
+    ] {
         if path.symlink_metadata().is_ok() {
             fs::remove_file(&path).expect("remove the recorded base");
         }
@@ -65,7 +68,7 @@ fn run_starts_the_binary_with_its_arguments_and_variables() {
     assert_eq!(variable(&outcome, "CARGO_BIN_NAME"), "app");
     assert_eq!(outcome.stdout().lines().count(), 7, "{}", outcome.stdout());
     assert!(record_file(&repo, TEST_BUILD).is_file());
-    assert!(base_link(&repo, TEST_BUILD).exists());
+    assert!(git_dir_file(&repo, TEST_BUILD).exists());
 
     // The fixture does not ignore target/, so the copy from the first call is untracked.
     let again = repo.call(&["run", "-p", "app", "a", "b"]);
