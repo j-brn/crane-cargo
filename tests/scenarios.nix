@@ -517,10 +517,7 @@ let
         cd "$sourceRoot"
         sourceRoot=workspace
       '';
-      base = (workspaceWith args).bases {
-        subcommand = "test";
-        profile = "dev";
-      };
+      base = (workspaceWith args).checks.testBuild;
       inherit (edits.include-outside-root) pass fail pattern;
     in
     {

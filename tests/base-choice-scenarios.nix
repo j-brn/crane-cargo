@@ -15,10 +15,7 @@
 let
   baseModule = import ../nix/base.nix { inherit lib pkgs; };
   treeDeps = defaultWorkspace.checks.deps;
-  treeBase = defaultWorkspace.bases {
-    subcommand = "test";
-    profile = "dev";
-  };
+  treeBase = defaultWorkspace.checks.testBuild;
   choose =
     candidate: proposed:
     baseModule.chooseBase {
@@ -40,10 +37,7 @@ let
   };
   onProposal = choose unevaluated treeBase.drvPath;
 
-  otherDeps = extraArgs.bases {
-    subcommand = "test";
-    profile = "dev";
-  };
+  otherDeps = extraArgs.checks.testBuild;
   onWrongProposal = choose otherDeps otherDeps.drvPath;
   withoutProposal = choose otherDeps null;
 
@@ -70,12 +64,9 @@ let
   onForeignOutPath = testOn (editedWorkspace incrementEdit { }) (
     testBase // { inherit (pkgs.hello) outPath; }
   );
-  onOtherBuild = testOn defaultWorkspace (
-    (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).bases {
-      subcommand = "test";
-      profile = "dev";
-    }
-  );
+  onOtherBuild =
+    testOn defaultWorkspace
+      (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).checks.testBuild;
 
   inheritsDepsWithNote =
     planned:
