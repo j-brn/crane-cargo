@@ -5,25 +5,11 @@ use std::fs;
 use serde_json::Value;
 
 use crate::support::{
-    Repo, TEST_BUILD, call_in, git, git_dir_file, plant_stale_link, record_file, record_json,
-    short, tool, unique_stamp,
+    Repo, TEST_BUILD, call_in, check, commit_an_edit, derivation_path, git, git_dir_file,
+    plant_stale_link, record_file, record_json, short, tool, unique_stamp, using,
 };
 
 const CLIPPY: &str = "clippy-dev-base";
-
-fn derivation_path(repo: &Repo, installable: &str, function: &str) -> String {
-    tool(
-        repo.root(),
-        "nix",
-        &["eval", "--raw", installable, "--apply", function],
-    )
-}
-
-fn check(repo: &Repo, name: &str) -> String {
-    let installable = format!(".#checks.{}.{name}", repo.system());
-
-    derivation_path(repo, &installable, "check: check.drvPath")
-}
 
 fn build_test_base(repo: &Repo, revision: &str) {
     let installable = format!(
@@ -58,13 +44,6 @@ fn depend_on_leaf_in_generated(repo: &Repo) {
     fs::write(lock, edited).expect("write the lock file");
 }
 
-fn commit_an_edit(repo: &Repo) -> String {
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit");
-
-    repo.head()
-}
-
 // A dirty call records the base at `HEAD`, and what it ran on is committed.
 fn committed_after_a_dirty_call(repo: &Repo) -> (String, String) {
     let recorded = repo.head();
@@ -75,10 +54,6 @@ fn committed_after_a_dirty_call(repo: &Repo) -> (String, String) {
     repo.commit_all("edit");
 
     (recorded, repo.head())
-}
-
-fn using(revision: &str) -> String {
-    format!("using the workspace base at {}", short(revision))
 }
 
 #[test]
@@ -107,25 +82,6 @@ fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
         repo.head().as_str()
     );
     assert!(git_dir_file(&repo, TEST_BUILD).exists());
-}
-
-#[test]
-#[ignore = "needs a Nix daemon"]
-fn a_clean_build_after_a_clean_test_uses_the_base_at_head() {
-    let repo = Repo::new();
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit");
-    let head = repo.head();
-    repo.call(&["test"]).assert_success();
-
-    let outcome = repo.call_verbose(&["build"]);
-
-    outcome
-        .assert_success()
-        .assert_contains(&using(&head))
-        .assert_lacks("Compiling leaf");
-    assert!(!outcome.built("-test-build"), "{}", outcome.all());
-    assert!(repo.path("target/debug/app").is_file());
 }
 
 #[test]

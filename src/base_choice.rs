@@ -10,7 +10,7 @@ use crate::base_candidates::{self, Candidate, Search};
 use crate::derivation::Derivation;
 use crate::nix::Plan;
 use crate::nix_build;
-use crate::recorded_base::BaseFiles;
+use crate::recorded_base::{BaseFiles, BaseKind, BaseRecord};
 use crate::request::{Base, Subcommand};
 use crate::terminal;
 use crate::working_tree::{Commit, WorkingTree};
@@ -103,8 +103,9 @@ pub(crate) fn explicit(
 /// without one when its runs are built or they are the tree's own build.
 /// Otherwise the first base that is accepted is taken: the one at `HEAD` when
 /// it is in the store, the recorded one, the recorded ones of other worktrees,
-/// and on a dirty tree the one at `HEAD` built, unless its build failed. Else
-/// the call runs without one.
+/// and the one at `HEAD` built, unless its build failed. On a clean tree only
+/// a package base outside the release profile is built. Else the call runs
+/// without one.
 ///
 /// # Errors
 ///
@@ -133,10 +134,14 @@ fn on_clean_tree(
     let mut plan = evaluate(None)?;
 
     if !plan.is_own_build() && !plan.runs.iter().all(Derivation::outputs_valid) {
-        let own = search.files.read().usable(search.tree).map(Candidate::from);
+        let record = search.files.read();
+        let own = record.usable(search.tree).map(Candidate::from);
         let at_head = plan.tree_base.clone().filter(Derivation::outputs_valid);
+        // A release build without a base is the derivation of `checks.package`.
+        let build = (search.kind == BaseKind::Package && search.profile != "release")
+            .then(|| base_to_build(&record, &head, plan.tree_base.clone()));
 
-        match search.accepted(&head, at_head, own, None, &mut evaluate) {
+        match search.accepted(&head, at_head, own, build, &mut evaluate) {
             Ok((picked, revision)) => {
                 return Ok(Chosen::picked(picked, search.files, revision, head, true));
             }
@@ -168,17 +173,7 @@ fn on_dirty_tree(
         search.known_at(&head)
     };
     let at_head = known.clone().filter(Derivation::outputs_valid);
-    let build = if record.failed() == Some(&head) {
-        Err(format!(
-            "its build at {} failed; --base HEAD tries again",
-            head.short()
-        ))
-    } else {
-        Ok(Candidate {
-            revision: head.clone(),
-            proposed: known.or_else(|| record.derivation_at(&head).cloned()),
-        })
-    };
+    let build = base_to_build(&record, &head, known);
 
     match search.accepted(&head, at_head, own, Some(build), &mut evaluate) {
         Ok((plan, revision)) => Ok(Chosen::picked(plan, search.files, revision, head, false)),
@@ -196,6 +191,26 @@ fn on_dirty_tree(
             })
         }
     }
+}
+
+// The base at `head` to build, or why there is none. `known` is what its
+// derivation is expected to be.
+fn base_to_build(
+    record: &BaseRecord,
+    head: &Commit,
+    known: Option<Derivation>,
+) -> Result<Candidate, String> {
+    if record.failed() == Some(head) {
+        return Err(format!(
+            "its build at {} failed; --base HEAD tries again",
+            head.short()
+        ));
+    }
+
+    Ok(Candidate {
+        revision: head.clone(),
+        proposed: known.or_else(|| record.derivation_at(head).cloned()),
+    })
 }
 
 // A link left at the old artifacts would keep them from being collected.

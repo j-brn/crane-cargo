@@ -15,8 +15,10 @@ use crate::working_tree::{Commit, WorkingTree};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum BaseKind {
-    /// The test build, inherited by `test` and `build`.
+    /// The test build, inherited by `test`.
     TestBuild,
+    /// The output of a plain `cargo build`, inherited by `build` and `run`.
+    Package,
     /// The clippy check's output, inherited by `clippy`.
     Clippy,
 }
@@ -26,7 +28,8 @@ impl BaseKind {
     /// takes no workspace base.
     pub(crate) fn of(subcommand: Subcommand) -> Option<Self> {
         match subcommand.planned() {
-            Subcommand::Test | Subcommand::Build | Subcommand::Run => Some(Self::TestBuild),
+            Subcommand::Test => Some(Self::TestBuild),
+            Subcommand::Build | Subcommand::Run => Some(Self::Package),
             Subcommand::Clippy => Some(Self::Clippy),
             Subcommand::Check | Subcommand::Doc | Subcommand::LlvmCov | Subcommand::Tarpaulin => {
                 None
@@ -37,6 +40,7 @@ impl BaseKind {
     fn name(self) -> &'static str {
         match self {
             Self::TestBuild => "test-build",
+            Self::Package => "package",
             Self::Clippy => "clippy",
         }
     }
@@ -372,8 +376,8 @@ mod tests {
 
     #[test]
     fn run_records_the_base_of_build() {
-        assert_eq!(BaseKind::of(Subcommand::Run), Some(BaseKind::TestBuild));
-        assert_eq!(BaseKind::of(Subcommand::Build), Some(BaseKind::TestBuild));
+        assert_eq!(BaseKind::of(Subcommand::Run), Some(BaseKind::Package));
+        assert_eq!(BaseKind::of(Subcommand::Build), Some(BaseKind::Package));
     }
 
     #[test]

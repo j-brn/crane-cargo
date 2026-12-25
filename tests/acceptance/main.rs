@@ -11,6 +11,7 @@ mod as_cargo;
 mod automatic_base;
 mod check;
 mod output;
+mod package_base;
 mod recorded_plan;
 mod run;
 mod support;

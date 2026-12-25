@@ -46,12 +46,14 @@
 - Without `--base`, the same command on the same tree may take another base, depending on what the Nix store holds and on what the other worktrees recorded.
 - On a dirty tree the command also evaluates the flake of its base revision, which costs time even when the result is cached.
 - On a clean tree, a call that runs on a workspace base is not the derivation `nix flake check` builds. On a recorded base older than `HEAD` it compiles what changed since that base and relies on the guard. `--base none` runs the check's derivation.
-- The first call on a dirty tree builds the whole workspace base at `HEAD` when no worktree has a recorded base it can use and the one at `HEAD` is not built.
+- The first call on a dirty tree builds the whole workspace base at `HEAD` when no worktree has a recorded base it can use and the one at `HEAD` is not built. The first `build` or `run` on a clean tree does the same, except in the release profile.
+- `test` and `build` have separate bases. Without a package base, the first `build` after a `test` takes only the dependencies from the dependency base and compiles every member again. Natively, cargo shares the units both commands need in one target directory.
+- In a profile with debug info, `build -p x` compiles the workspace's own proc macros again when `x` is a library that uses them and that no binary depends on, or when `defaultArgs.package` selects targets other than binaries.
 - On a clean tree, the first `test` or `clippy` without arguments after a commit compiles the whole workspace, as the flake check does. That also holds for a profile no check uses, such as `test --release`.
 - An uncommitted change to `Cargo.lock` or the toolchain also rules out every workspace base until it is committed. The call finds that out by evaluating: the base at `HEAD` for `Cargo.lock`, and each base it tries for the toolchain.
 
 ## When a call is slow
 
 - Check hooks run in every `test` call. A hook that sets up a database pays for each fsync every time. Turn fsync off there, for example with `initdb --no-sync`.
-- Large debug info makes the test build large, and each call unpacks it. Less debug info in the dev profile, such as `debug = "line-tables-only"`, keeps it smaller.
+- Large debug info makes the workspace bases large, and each call unpacks one. Less debug info in the dev profile, such as `debug = "line-tables-only"`, keeps it smaller.
 - Each call unpacks its base into the Nix build directory. A build directory on tmpfs keeps those writes off the disk, which helps a hook that syncs right after.

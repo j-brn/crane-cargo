@@ -16,8 +16,10 @@ use tempfile::TempDir;
 
 const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
-/// The recorded base of `test` and `build` on the dev profile.
+/// The recorded base of `test` on the dev profile.
 pub(crate) const TEST_BUILD: &str = "test-build-dev-base";
+/// The recorded base of `build` and `run` on the dev profile.
+pub(crate) const PACKAGE_BASE: &str = "package-dev-base";
 /// The variable naming the real cargo.
 pub(crate) const REAL_CARGO: &str = "CRANE_CARGO_REAL_CARGO";
 const NO_GIT_CONFIG: [(&str, &str); 2] = [
@@ -249,6 +251,22 @@ pub(crate) fn tool(directory: &Path, program: &str, args: &[&str]) -> String {
     );
 
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The string that the Nix function `function` gives for `installable`.
+pub(crate) fn derivation_path(repo: &Repo, installable: &str, function: &str) -> String {
+    tool(
+        repo.root(),
+        "nix",
+        &["eval", "--raw", installable, "--apply", function],
+    )
+}
+
+/// The derivation path of the flake check `name`.
+pub(crate) fn check(repo: &Repo, name: &str) -> String {
+    let installable = format!(".#checks.{}.{name}", repo.system());
+
+    derivation_path(repo, &installable, "check: check.drvPath")
 }
 
 pub(crate) fn git(directory: &Path, args: &[&str]) -> String {
@@ -602,6 +620,19 @@ impl Repo {
             .trim()
             .to_owned()
     }
+}
+
+/// Commits an edit no other test makes and returns the new `HEAD`.
+pub(crate) fn commit_an_edit(repo: &Repo) -> String {
+    repo.add_comment(unique_stamp());
+    repo.commit_all("edit");
+
+    repo.head()
+}
+
+/// What the note on a workspace base from the store says.
+pub(crate) fn using(revision: &str) -> String {
+    format!("using the workspace base at {}", short(revision))
 }
 
 pub(crate) fn unique_stamp() -> u128 {

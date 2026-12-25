@@ -10,6 +10,7 @@ let
   builders = [
     "deps"
     "package"
+    "packageBase"
     "clippy"
     "check"
     "fmt"
@@ -25,12 +26,12 @@ let
   ];
 
   withKnownKeys =
-    option: attrs:
+    option: known: attrs:
     let
-      unknown = lib.subtractLists builders (lib.attrNames attrs);
+      unknown = lib.subtractLists known (lib.attrNames attrs);
     in
     lib.throwIf (unknown != [ ])
-      "crane-cargo: unknown key ${lib.concatStringsSep ", " unknown} in ${option}; expected one of ${lib.concatStringsSep ", " builders}"
+      "crane-cargo: unknown key ${lib.concatStringsSep ", " unknown} in ${option}; expected one of ${lib.concatStringsSep ", " known}"
       attrs;
 
   defaults = {
@@ -58,9 +59,9 @@ let
     deny = [ ];
     taploFmt = [ ];
   }
-  // withKnownKeys "defaultArgs" defaultArgs;
+  // withKnownKeys "defaultArgs" (lib.remove "packageBase" builders) defaultArgs;
 
-  checkedOverrides = withKnownKeys "overrides" overrides;
+  checkedOverrides = withKnownKeys "overrides" builders overrides;
 
   argumentAttrs = [
     "CARGO_PROFILE"
@@ -110,6 +111,7 @@ let
   # and the coverage runs, check and doc inherit no workspace base.
   incrementalBuilders = [
     "package"
+    "packageBase"
     "clippy"
     "testBuild"
     "nextest"
@@ -123,14 +125,19 @@ let
     };
 
   # A dev binary keeps its debug info, so the install skips the reference removals and the strip.
-  # doRemapPathPrefix takes what commonArgs gives the base, since remapping changes the rustflags and so the build.
-  # crane's remap hook falls back to dontStrip, so a base that sets only dontStrip remaps.
   devPackageAttrs =
     builder: profile:
     lib.optionalAttrs (builder == "package" && isDev profile) {
       doNotRemoveReferencesToVendorDir = true;
       doNotRemoveReferencesToRustToolchain = true;
       dontStrip = true;
+    };
+
+  # The package base remaps as the dev package does, since remapping changes the rustflags and so the build.
+  # crane's remap hook falls back to dontStrip, so a workspace that sets only dontStrip remaps.
+  devRemapAttrs =
+    builder: profile:
+    lib.optionalAttrs (isDev profile && (builder == "package" || builder == "packageBase")) {
       doRemapPathPrefix = lib.findFirst (value: value != null) false [
         (commonArgs.doRemapPathPrefix or null)
         (commonArgs.dontStrip or null)
@@ -144,7 +151,7 @@ let
       forbidden = lib.intersectLists argumentAttrs (lib.attrNames attrs);
     in
     lib.throwIf (forbidden != [ ])
-      "crane-cargo: overrides.${builder} may not set ${lib.concatStringsSep ", " forbidden}; use defaultArgs.${builder} or commonArgs.cargoExtraArgs"
+      "crane-cargo: overrides.${builder} may not set ${lib.concatStringsSep ", " forbidden}; use defaultArgs or commonArgs.cargoExtraArgs"
       attrs;
 
   cargoArgsOr =
@@ -220,6 +227,7 @@ let
       cargoExtraArgs = locked;
       cargoBuildExtraArgs = cargoArgsOr "package" cargoArgs;
     };
+    packageBase = _: perBuilder.package [ ];
     clippy = cargoArgs: {
       cargoExtraArgs = locked;
       cargoClippyExtraArgs = cargoArgsOr "clippy" cargoArgs;
@@ -280,7 +288,8 @@ in
   /**
     The crane attributes of `builder` for a profile and call-time cargo arguments,
     with `overrides.${builder}` merged last. An empty `cargoArgs` selects the
-    builder's default arguments; deps and testBuild always use their defaults.
+    builder's default arguments; deps and testBuild always use their defaults,
+    and packageBase uses those of package.
     A leading `test` or `nextest` in the llvmCov arguments, or in its default
     arguments, is dropped; `nextest` selects `cargo llvm-cov nextest`
     over `cargo llvm-cov test`. The default arguments apply when nothing else remains.
@@ -302,6 +311,7 @@ in
     }
     // incrementalAttrs builder profile
     // devPackageAttrs builder profile
+    // devRemapAttrs builder profile
     // builderOverrides builder;
 
   /**

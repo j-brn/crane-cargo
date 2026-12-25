@@ -578,11 +578,18 @@ let
       inherit pattern;
     };
 
-  buildRun = builtins.head (runsOn {
+  packageBaseScenarios = import ./package-base-scenarios.nix {
+    inherit
+      pkgs
+      workspaceWith
+      runsOn
+      commandOf
+      ;
+  };
+  buildRun = packageBaseScenarios.buildOn {
     name = "build";
     edit = incrementEdit;
-    extra.subcommand = "build";
-  });
+  };
 
   retarredBase =
     pkgs.runCommand "fixture-retarred-base"
@@ -711,6 +718,7 @@ let
 in
 lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
 // editScenarios
+// packageBaseScenarios.checks
 // import ./unpack-bases-scenarios.nix {
   inherit pkgs crane checks;
   workspaceRun = buildRun;

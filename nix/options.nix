@@ -67,6 +67,7 @@ in
       description = ''
         Per builder, the cargo arguments used when a call gives none.
         `deps` and `testBuild` always use theirs.
+        The package base, which `build` and `run` start from, takes those of `package`, so `packageBase` is not a key here.
         The keys are the builder names `deps`, `package`, `clippy`, `check`, `fmt`, `testBuild`, `nextest`, `doctest`, `doc`, `llvmCov`, `tarpaulin`, `audit`, `deny` and `taploFmt`; any other key is an error.
         Keep the selection flags of `testBuild` and `nextest` equal, or the nextest check compiles the tests again.
         `crane-cargo test -p x` builds the tests of the whole workspace, so with a `testBuild` that builds less, that call compiles what its base left out.
@@ -90,8 +91,12 @@ in
       '';
       description = ''
         Per builder, crane attributes merged last; an entry replaces the attribute of the same name.
-        The keys are the same builder names as in `defaultArgs`.
-        They may not set `CARGO_PROFILE` or the attributes that carry cargo arguments, such as `cargoExtraArgs`.
+        The keys are the builder names of `defaultArgs` and `packageBase`, the workspace base of `build` and `run`.
+        `packageBase` does not take over the entries of `package` or `testBuild`.
+        Repeat there what affects compilation, such as `RUSTFLAGS`, a build input or a `buildPhaseCargoCommand`, or `build` compiles the members again or its base fails to build.
+        The base of `build` and `run` ignores a `buildPhaseCargoCommand` from `commonArgs`.
+        A `cargoBuildCommand` that selects no targets also has to accept `--bins`, or the base of `build` and `run` fails to build.
+        The entries may not set `CARGO_PROFILE` or the attributes that carry cargo arguments, such as `cargoExtraArgs`.
       '';
     };
 
@@ -112,7 +117,7 @@ in
         Compiles the workspace crates incrementally, so a run on a workspace base reuses the compiler's incremental state of the base and a small edit does not recompile its crate from scratch.
         It applies to the dev profile only; the dependency base is unaffected.
         In the dev profile it replaces a `CARGO_BUILD_INCREMENTAL` set through `commonArgs`, and `overrides.<builder>` still has the last word.
-        The cost is larger test build artifacts.
+        The cost is larger workspace bases.
       '';
     };
 

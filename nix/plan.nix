@@ -56,6 +56,43 @@ let
         pname = "${lib.removeSuffix "-nextest" old.pname}-test-build";
       });
 
+  targetFlags = [
+    "--lib"
+    "--bin"
+    "--bins"
+    "--example"
+    "--examples"
+    "--test"
+    "--tests"
+    "--bench"
+    "--benches"
+    "--all-targets"
+  ];
+
+  packageBase =
+    profile:
+    let
+      crateArgs = builderArgs.craneArgs "packageBase" (defaultRequest profile);
+      args = srcArgs // crateArgs;
+      buildCommand = args.cargoBuildCommand or "cargoWithProfile build";
+      build = "${buildCommand} ${args.cargoExtraArgs} ${args.cargoBuildExtraArgs}";
+      selectsTargets = lib.any (
+        word: builtins.isString word && lib.elem (builtins.head (lib.splitString "=" word)) targetFlags
+      ) (builtins.split "[[:space:]'\"]+" build);
+    in
+    craneLib.mkCargoDerivation (
+      srcArgs
+      // {
+        cargoArtifacts = deps profile;
+        pnameSuffix = "-package-base";
+        # A later `run` or `build -p` selects no proc macro, and cargo then compiles it without debug info.
+        buildPhaseCargoCommand = build + lib.optionalString (!selectsTargets) "\n${build} --bins";
+        doCheck = false;
+        doInstallCargoArtifacts = true;
+      }
+      // crateArgs
+    );
+
   withoutArtifacts = {
     doInstallCargoArtifacts = false;
   };
@@ -211,7 +248,7 @@ let
 
   basesOf = profile: {
     test = testBuild profile;
-    build = testBuild profile;
+    build = packageBase profile;
     clippy = clippy (
       defaultRequest profile // { base = baseModule.dependencyBase (deps profile) [ ]; }
     );
@@ -328,7 +365,10 @@ in
 
   /**
     The workspace base this tree offers later runs of `subcommand` in `profile`:
-    the test build for test and build, the clippy check's output for clippy.
+    the test build for test, the package base for build, the clippy check's
+    output for clippy. The package base holds the artifacts of the default
+    package run's cargo command and, unless that selects targets, of the same
+    command for the binaries alone. It installs no binaries.
   */
   inherit bases;
 
