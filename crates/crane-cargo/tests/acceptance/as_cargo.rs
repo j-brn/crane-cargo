@@ -9,7 +9,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use crate::support::{
-    BINARY, Repo, call_as_cargo_in, call_as_cargo_without_in, call_in, git, path_without,
+    BINARY, Outcome, Repo, call_as_cargo_in, call_as_cargo_without_in, call_in, git, path_without,
     real_cargo, run_in,
 };
 
@@ -27,36 +27,20 @@ const METADATA: [&str; 5] = [
 fn fmt_reaches_the_real_cargo_with_its_status_and_output() {
     let repo = Repo::unlocked();
     repo.append("crates/leaf/src/lib.rs", "\nfn  badly ( ) { }\n");
-    let real_cargo = real_cargo();
-    let direct = run_in(
-        &repo.workspace(),
-        &mut Command::new(&real_cargo),
-        &FORMAT_CHECK,
-    );
 
-    direct.assert_failure().assert_contains("badly");
-    assert_eq!(
-        call_as_cargo_in(&repo.workspace(), &FORMAT_CHECK, Some(&real_cargo)),
-        direct
-    );
-    assert_eq!(call_in(&repo.workspace(), &FORMAT_CHECK), direct);
+    assert_handed_over_under_both_names(&repo.workspace(), &FORMAT_CHECK)
+        .assert_failure()
+        .assert_contains("badly");
 }
 
 #[test]
 #[ignore = "needs the dev shell"]
 fn metadata_reaches_the_real_cargo_with_its_status_and_output() {
     let repo = Repo::unlocked();
-    let real_cargo = real_cargo();
-    let direct = run_in(&repo.workspace(), &mut Command::new(&real_cargo), &METADATA);
 
-    direct
+    assert_handed_over_under_both_names(&repo.workspace(), &METADATA)
         .assert_success()
         .assert_contains("\"workspace_root\"");
-    assert_eq!(
-        call_as_cargo_in(&repo.workspace(), &METADATA, Some(&real_cargo)),
-        direct
-    );
-    assert_eq!(call_in(&repo.workspace(), &METADATA), direct);
 }
 
 #[test]
@@ -131,15 +115,14 @@ fn a_real_cargo_that_is_crane_cargo_itself_is_an_error() {
 
 const LIB_WITHOUT_CRANE_CARGO: &str = "{ outputs = _: { lib = { }; }; }\n";
 
-fn assert_handed_over_under_both_names(directory: &Path) {
+fn assert_handed_over_under_both_names(directory: &Path, args: &[&str]) -> Outcome {
     let real_cargo = real_cargo();
-    let direct = run_in(directory, &mut Command::new(&real_cargo), &["build"]);
+    let direct = run_in(directory, &mut Command::new(&real_cargo), args);
 
-    assert_eq!(call_in(directory, &["build"]), direct);
-    assert_eq!(
-        call_as_cargo_in(directory, &["build"], Some(&real_cargo)),
-        direct
-    );
+    assert_eq!(call_in(directory, args), direct);
+    assert_eq!(call_as_cargo_in(directory, args, Some(&real_cargo)), direct);
+
+    direct
 }
 
 fn repository_with_flake(flake: Option<&str>) -> (TempDir, PathBuf) {
@@ -161,7 +144,7 @@ fn repository_with_flake(flake: Option<&str>) -> (TempDir, PathBuf) {
 fn a_known_subcommand_without_git_goes_to_the_real_cargo() {
     let dir = tempfile::tempdir().expect("temporary directory");
 
-    assert_handed_over_under_both_names(dir.path());
+    assert_handed_over_under_both_names(dir.path(), &["build"]);
 }
 
 #[test]
@@ -169,7 +152,7 @@ fn a_known_subcommand_without_git_goes_to_the_real_cargo() {
 fn a_known_subcommand_without_a_flake_goes_to_the_real_cargo() {
     let (_dir, sub) = repository_with_flake(None);
 
-    assert_handed_over_under_both_names(&sub);
+    assert_handed_over_under_both_names(&sub, &["build"]);
 }
 
 #[test]
@@ -177,7 +160,7 @@ fn a_known_subcommand_without_a_flake_goes_to_the_real_cargo() {
 fn a_known_subcommand_in_a_flake_without_lib_goes_to_the_real_cargo() {
     let (_dir, sub) = repository_with_flake(Some("{ outputs = _: { }; }\n"));
 
-    assert_handed_over_under_both_names(&sub);
+    assert_handed_over_under_both_names(&sub, &["build"]);
 }
 
 #[test]
@@ -185,7 +168,7 @@ fn a_known_subcommand_in_a_flake_without_lib_goes_to_the_real_cargo() {
 fn a_known_subcommand_in_a_flake_without_crane_cargo_goes_to_the_real_cargo() {
     let (_dir, sub) = repository_with_flake(Some(LIB_WITHOUT_CRANE_CARGO));
 
-    assert_handed_over_under_both_names(&sub);
+    assert_handed_over_under_both_names(&sub, &["build"]);
 }
 
 #[test]
@@ -195,7 +178,7 @@ fn a_known_subcommand_in_a_flake_with_crane_cargo_for_another_system_goes_to_the
         "{ outputs = _: { lib.crane-cargo.no-such-system = { }; }; }\n",
     ));
 
-    assert_handed_over_under_both_names(&sub);
+    assert_handed_over_under_both_names(&sub, &["build"]);
 }
 
 #[test]
@@ -208,7 +191,7 @@ fn looking_for_crane_cargo_writes_no_flake_lock() {
         input.path().display()
     )));
 
-    assert_handed_over_under_both_names(&sub);
+    assert_handed_over_under_both_names(&sub, &["build"]);
     assert!(!dir.path().join("flake.lock").exists());
 }
 
@@ -300,14 +283,10 @@ fn git_missing_from_the_path_is_an_error_not_a_hand_over() {
 #[ignore = "needs a Nix daemon"]
 fn a_plan_that_fails_to_evaluate_is_reported_not_handed_over() {
     let repo = Repo::new();
-    let flake = repo.root().join("flake.nix");
-    let text = fs::read_to_string(&flake).expect("read flake");
-    let failing = text.replace(
+    repo.replace_in_flake(
         "inherit (workspace system) plan bases;",
         "inherit (workspace system) bases;\n          plan = throw \"the plan fails on purpose\";",
     );
-    assert_ne!(failing, text, "the fixture flake no longer inherits plan");
-    fs::write(&flake, failing).expect("write flake");
 
     repo.call(&["build"])
         .assert_failure()

@@ -88,9 +88,7 @@ fn a_clean_test_after_the_check_is_a_cached_pass_and_records_head() {
 #[ignore = "needs a Nix daemon"]
 fn only_an_explicit_base_at_head_is_recorded_and_it_clears_the_failure() {
     let repo = Repo::new();
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit");
-    let head = repo.head();
+    let head = commit_an_edit(&repo);
     let file = record_file(&repo, TEST_BUILD);
     let failed = format!("{{\"failed\":\"{head}\"}}");
     fs::create_dir_all(file.parent().expect("a parent")).expect("create directory");
@@ -170,15 +168,14 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
         if let Some(text) = record_text {
             fs::write(&file, text).expect("write the record");
         }
-        repo.add_comment(unique_stamp());
-        repo.commit_all("edit");
+        commit_an_edit(&repo);
 
         let outcome = repo.call_verbose(&["test"]);
 
         outcome
             .assert_success()
             .assert_lacks("workspace base")
-            .assert_lacks("crane-cargo guard: checked");
+            .assert_unguarded();
     }
 
     assert_eq!(
@@ -192,7 +189,7 @@ fn a_clean_call_with_a_rejected_or_unreadable_record_runs_the_plain_plan() {
     repo.call_verbose(&["test", "-p", "leaf"])
         .assert_success()
         .assert_contains("no workspace base: ")
-        .assert_lacks("crane-cargo guard: checked");
+        .assert_unguarded();
 }
 
 #[test]
@@ -221,13 +218,12 @@ fn base_none_leaves_the_record_and_the_link_alone() {
     repo.call(&["test"]).assert_success();
     let kept = fs::read(record_file(&repo, TEST_BUILD)).expect("read the record");
     let linked = fs::read_link(git_dir_file(&repo, TEST_BUILD)).expect("read the link");
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit");
+    commit_an_edit(&repo);
 
     repo.call_verbose(&["test", "--base", "none"])
         .assert_success()
         .assert_lacks("workspace base")
-        .assert_lacks("crane-cargo guard: checked");
+        .assert_unguarded();
 
     assert_eq!(fs::read(record_file(&repo, TEST_BUILD)).ok(), Some(kept));
     assert_eq!(
@@ -243,16 +239,10 @@ fn a_base_that_failed_to_build_at_head_is_not_built_again() {
     repo.add_clippy_warning();
     repo.commit_all("warning");
     let head = repo.head();
-    let base = tool(
-        repo.root(),
-        "nix",
-        &[
-            "eval",
-            "--raw",
-            &format!(".#lib.crane-cargo.{}.bases", repo.system()),
-            "--apply",
-            "bases: (bases { subcommand = \"clippy\"; profile = \"dev\"; }).drvPath",
-        ],
+    let base = derivation_path(
+        &repo,
+        &format!(".#lib.crane-cargo.{}.bases", repo.system()),
+        "bases: (bases { subcommand = \"clippy\"; profile = \"dev\"; }).drvPath",
     );
     let warning = format!(
         "warning: building the workspace base at {} failed; going on without one",
@@ -287,9 +277,7 @@ fn a_base_recorded_on_another_branch_is_not_used() {
     let repo = Repo::new();
     let head = repo.head();
     git(repo.root(), &["checkout", "--quiet", "-b", "side"]);
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit on the side branch");
-    let side = repo.head();
+    let side = commit_an_edit(&repo);
     repo.call(&["test"]).assert_success();
     assert_eq!(record_json(&repo, TEST_BUILD)["revision"], side.as_str());
     git(repo.root(), &["checkout", "--quiet", "-"]);
@@ -320,7 +308,7 @@ fn an_edited_flake_runs_without_evaluating_a_workspace_base() {
         ))
         .assert_lacks("the workspace base is unavailable")
         .assert_lacks("inherits the dependency base")
-        .assert_lacks("crane-cargo guard: checked");
+        .assert_unguarded();
 }
 
 #[test]

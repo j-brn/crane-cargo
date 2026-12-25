@@ -1,7 +1,5 @@
 //! What a call prints: cargo's output, and the whole output with `-v`.
 
-use std::fs;
-
 use crate::support::{Outcome, Repo, unique_stamp};
 
 const NIX_AND_CRANE: [&str; 4] = [
@@ -19,17 +17,12 @@ fn lacks_nix_and_crane(outcome: &Outcome) {
 
 /// Lets the clippy build of the fixture end with `script`, after cargo.
 fn end_clippy_with(repo: &Repo, script: &str) {
-    let flake = repo.root().join("flake.nix");
-    let text = fs::read_to_string(&flake).expect("read flake");
-    let changed = text.replace(
+    repo.replace_in_flake(
         "          overrides.llvmCov = {",
         &format!(
             "          overrides.clippy.postBuild = ''{script}'';\n          overrides.llvmCov = {{"
         ),
     );
-
-    assert_ne!(changed, text, "the fixture flake has no llvmCov overrides");
-    fs::write(&flake, changed).expect("write flake");
 }
 
 #[test]

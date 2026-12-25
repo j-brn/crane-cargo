@@ -6,8 +6,8 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::support::{
-    BINARY, PLANS, Repo, TEST_BUILD, git, git_dir_file, plans_file, plans_json, record_dir_in,
-    record_json, run_in, short, tool, unique_stamp,
+    BINARY, PLANS, Repo, TEST_BUILD, check, commit_an_edit, git, git_dir_file, plans_file,
+    plans_json, record_dir_in, record_json, run_in, short, tool, unique_stamp,
 };
 
 const MARKER: &str = "marked by the test";
@@ -254,8 +254,7 @@ fn a_plan_planted_in_the_git_directory_is_ignored() {
 
     repo.call(&["check"]).assert_success();
     let recorded = plans_json(&repo);
-    let clippy = format!(".#checks.{}.clippy.drvPath", repo.system());
-    let other = tool(repo.root(), "nix", &["eval", "--raw", &clippy]);
+    let other = check(&repo, "clippy");
     let mut planted = recorded.clone();
     let plan = &mut planted["plans"][0]["plan"];
 
@@ -286,9 +285,7 @@ fn a_base_record_planted_in_the_git_directory_is_ignored() {
 
     assert_ne!(planted["derivation"], other);
     planted["derivation"] = other;
-    repo.add_comment(unique_stamp());
-    repo.commit_all("edit");
-    let head = repo.head();
+    let head = commit_an_edit(&repo);
 
     repo.add_comment(unique_stamp());
     plant(&repo, TEST_BUILD, &planted);

@@ -131,6 +131,10 @@ impl Outcome {
         self.assert_contains("crane-cargo guard: checked")
     }
 
+    pub(crate) fn assert_unguarded(&self) -> &Self {
+        self.assert_lacks("crane-cargo guard: checked")
+    }
+
     pub(crate) fn assert_automatic_base(&self, revision: &str) -> &Self {
         self.assert_contains(&format!("the workspace base at {}", short(revision)))
     }
@@ -407,28 +411,22 @@ impl Repo {
         fs::create_dir(dir.path().join(CACHE)).expect("create directory");
         copy_tree(&Path::new(LIBRARY).join("tests/fixture"), &root);
 
-        let flake = root.join("flake.nix");
-        let text = fs::read_to_string(&flake).expect("read flake");
         let library = tempfile::tempdir().expect("temporary directory");
         copy_tracked_files(Path::new(LIBRARY), library.path());
 
         let url = format!("path:{}", library.path().display());
-        let replaced = text.replace("path:../..", &url);
-        assert_ne!(
-            replaced, text,
-            "the fixture flake no longer refers to the library as path:../.."
-        );
-        fs::write(&flake, replaced).expect("write flake");
-
-        git(&root, &["init", "--quiet"]);
-        git(&root, &["add", "--all"]);
-        git(&root, &["commit", "--quiet", "--message", "fixture"]);
-
-        Self {
+        let repo = Self {
             dir: Arc::new(dir),
             root,
             _library: Some(library),
-        }
+        };
+        repo.replace_in_flake("path:../..", &url);
+
+        git(repo.root(), &["init", "--quiet"]);
+        git(repo.root(), &["add", "--all"]);
+        git(repo.root(), &["commit", "--quiet", "--message", "fixture"]);
+
+        repo
     }
 
     pub(crate) fn new() -> Self {
@@ -467,9 +465,7 @@ impl Repo {
         fs::write(&data, "edited\n").expect("write file");
 
         let repo = Self::new();
-        let flake = repo.root().join("flake.nix");
-        let text = fs::read_to_string(&flake).expect("read flake");
-        let replaced = text.replacen(
+        repo.replace_in_flake(
             "  inputs = {\n",
             &format!(
                 concat!(
@@ -481,14 +477,21 @@ impl Repo {
                 ),
                 input.path().display()
             ),
-            1,
         );
-
-        assert_ne!(replaced, text, "the fixture flake has no inputs block");
-        fs::write(&flake, replaced).expect("write flake");
         repo.commit_all("dirty input");
 
         (repo, input)
+    }
+
+    /// Replaces `from`, which the fixture's `flake.nix` has to contain, with
+    /// `to`.
+    pub(crate) fn replace_in_flake(&self, from: &str, to: &str) {
+        let flake = self.root().join("flake.nix");
+        let text = fs::read_to_string(&flake).expect("read flake");
+        let replaced = text.replace(from, to);
+
+        assert_ne!(replaced, text, "the fixture flake has no {from:?}");
+        fs::write(flake, replaced).expect("write flake");
     }
 
     pub(crate) fn lock(&self) {
