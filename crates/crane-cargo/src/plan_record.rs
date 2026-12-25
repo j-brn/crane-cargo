@@ -16,9 +16,9 @@ use crate::working_tree::Content;
 const FILE_NAME: &str = "plans.json";
 const LIMIT: usize = 32;
 // A plan is read back without the checks that decided whether to record it.
-// When those rules change, raise this so entries recorded under the old ones
-// stop being used.
-const RULES: u32 = 1;
+// When those rules or the way a content is named change, raise this so entries
+// recorded under the old ones stop being used.
+const RULES: u32 = 2;
 
 /// What one evaluation asks: the flake directory relative to the root, the
 /// attribute and the expression without the base's proposal.

@@ -2,7 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -118,7 +118,16 @@ impl WorkingTree {
         let copy = scratch.path().join("index");
         let scratch_objects = scratch.path().join("objects");
 
+        // Git rereads entries that are not older than their index, so the copy
+        // must not look newer. Read first, the time is never too new.
+        let modified = fs::metadata(index)
+            .and_then(|metadata| metadata.modified())
+            .context("cannot read the modification time of the index")?;
+
         fs::copy(index, &copy).context("cannot copy the index")?;
+        File::open(&copy)
+            .and_then(|copy| copy.set_modified(modified))
+            .context("cannot set the modification time of the copied index")?;
         fs::create_dir(&scratch_objects).context("cannot create an object directory")?;
 
         let isolated = |args: &[&str]| {
@@ -140,8 +149,9 @@ impl WorkingTree {
 #[cfg(test)]
 mod tests {
     use std::env;
-    use std::fs;
+    use std::fs::{self, File};
     use std::path::Path;
+    use std::time::{Duration, SystemTime};
 
     use super::super::fixture::{commit, git, initialised, object_count, tracked_file};
     use super::{Content, INDEX_FILE, WorkingTree};
@@ -243,6 +253,32 @@ mod tests {
 
         assert!(staged_then_edited.is_some());
         assert_eq!(tree_of(&tree), staged_then_edited);
+    }
+
+    #[test]
+    fn a_same_size_edit_in_the_tick_of_the_index_write_changes_the_content() {
+        let (dir, tree) = tracked_file();
+        let file = dir.path().join("a.rs");
+        let tick = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let set_to_tick = |path: &Path| {
+            File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(tick))
+                .expect("set the modification time");
+        };
+
+        git(&tree, &["config", "core.trustctime", "false"]);
+        set_to_tick(&file);
+        git(&tree, &["update-index", "--refresh"]);
+        set_to_tick(&dir.path().join(".git/index"));
+        fs::write(&file, "two").expect("write a file");
+        set_to_tick(&file);
+
+        let edited = tree_of(&tree);
+
+        assert!(edited.is_some());
+        assert_ne!(edited, Some(tree.head_tree().expect("read the tree")));
     }
 
     #[test]
