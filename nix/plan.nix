@@ -294,11 +294,12 @@ in
     }:
     let
       hasBase = basesOf profile ? ${subcommand};
+      treeBase = if hasBase then bases { inherit subcommand profile; } else null;
       named = baseModule.candidate { inherit base subcommand profile; };
       chosen = baseModule.chooseBase {
         treeDeps = deps profile;
         inherit (named) candidate proposed;
-        treeBase = bases { inherit subcommand profile; };
+        inherit treeBase;
       };
       baseNotes = named.notes ++ chosen.notes;
       request = {
@@ -314,42 +315,27 @@ in
             source = testSrc;
           };
         };
-      onDeps = run: {
-        artifacts = deps profile;
+      onRequestBase = runRequest: runs: {
+        inherit (runRequest.base) artifacts;
+        inherit runs;
+        notes = baseNotes;
+      };
+      ignoringBase = artifacts: run: {
+        inherit artifacts;
         runs = [ (run { inherit profile cargoArgs; }) ];
         notes = [ ];
       };
       bySubcommand = {
-        test = {
-          inherit (testRequest.base) artifacts;
-          runs = [
-            (nextest testRequest)
-          ]
-          ++ lib.optional (doctestArgs != null) (doctest (testRequest // { cargoArgs = doctestArgs; }));
-          notes = baseNotes;
-        };
-        build = {
-          inherit (chosen) artifacts;
-          runs = [ (package request) ];
-          notes = baseNotes;
-        };
-        clippy = {
-          inherit (chosen) artifacts;
-          runs = [ (clippy request) ];
-          notes = baseNotes;
-        };
-        check = onDeps check;
-        doc = onDeps doc;
-        llvm-cov = {
-          artifacts = null;
-          runs = [ (llvmCov { inherit profile cargoArgs; }) ];
-          notes = [ ];
-        };
-        tarpaulin = {
-          artifacts = null;
-          runs = [ (tarpaulin { inherit profile cargoArgs; }) ];
-          notes = [ ];
-        };
+        test = onRequestBase testRequest (
+          [ (nextest testRequest) ]
+          ++ lib.optional (doctestArgs != null) (doctest (testRequest // { cargoArgs = doctestArgs; }))
+        );
+        build = onRequestBase request [ (package request) ];
+        clippy = onRequestBase request [ (clippy request) ];
+        check = ignoringBase (deps profile) check;
+        doc = ignoringBase (deps profile) doc;
+        llvm-cov = ignoringBase null llvmCov;
+        tarpaulin = ignoringBase null tarpaulin;
       };
       planned =
         bySubcommand.${subcommand}
@@ -357,10 +343,9 @@ in
     in
     {
       inherit (planned) runs artifacts notes;
-      inherit sourceEntries;
+      inherit sourceEntries treeBase;
       profileDir = builderArgs.profileDir profile;
       workspaceBase = hasBase && chosen.source != null;
-      treeBase = if hasBase then bases { inherit subcommand profile; } else null;
     };
 
   /**
