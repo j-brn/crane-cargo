@@ -9,6 +9,7 @@
 | `plan`, `bases` | Functions the command evaluates. |
 | `cli` | The `crane-cargo` binary. |
 | `cargo` | The `crane-cargo` binary as `cargo`: it hands what it does not serve to the real cargo. |
+| `guard` | The `crane-cargo-guard` binary of [the guard](bases-and-the-guard.md#the-guard), built apart from `cli`. |
 
 Expose the checks you want in the flake's `checks`, and merge the optional ones you want into them:
 
