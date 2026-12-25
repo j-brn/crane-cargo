@@ -43,6 +43,17 @@ impl Content {
     }
 }
 
+#[cfg(test)]
+impl Content {
+    /// The content of a tree whose `HEAD` hash repeats `digit`.
+    pub(crate) fn repeating(digit: char, tree: Option<String>) -> Self {
+        Self {
+            head: Commit::repeating(digit),
+            tree,
+        }
+    }
+}
+
 impl WorkingTree {
     /// The content, or `None` when none can be taken: there is no `HEAD`, the
     /// root has a `.gitmodules`, `GIT_INDEX_FILE` names another index than the

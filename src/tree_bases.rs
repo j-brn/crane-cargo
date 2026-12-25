@@ -70,19 +70,13 @@ impl TreeBase {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use serde_json::json;
-
     use super::{LIMIT, TreeBase, TreeBases};
     use crate::derivation::Derivation;
     use crate::recorded_base::BaseKind;
     use crate::working_tree::{Commit, Content};
 
     fn content(head: char, tree: Option<usize>) -> Content {
-        serde_json::from_value(json!({
-            "head": head.to_string().repeat(40),
-            "tree": tree.map(|number| format!("{number:040}")),
-        }))
-        .expect("a content")
+        Content::repeating(head, tree.map(|number| format!("{number:040}")))
     }
 
     fn derivation(digit: char) -> Derivation {

@@ -320,11 +320,7 @@ mod tests {
     use crate::working_tree::Content;
 
     fn content(digit: char, tree: Option<char>) -> Content {
-        serde_json::from_value(json!({
-            "head": digit.to_string().repeat(40),
-            "tree": tree.map(|digit| digit.to_string().repeat(40)),
-        }))
-        .expect("a content")
+        Content::repeating(digit, tree.map(|digit| digit.to_string().repeat(40)))
     }
 
     fn key(expression: &str) -> Key {
