@@ -38,10 +38,10 @@ pub(crate) fn verbose() -> bool {
     VERBOSE.get()
 }
 
-/// Prints `text` to standard output.
+/// Prints `text` to standard output, with its control characters escaped.
 pub(crate) fn print(text: &str) {
     end_status();
-    write(io::stdout(), &format!("{text}\n"));
+    write(io::stdout(), &format!("{}\n", printable(text)));
 }
 
 /// Prints `text` to standard error. Colors stay when it is a terminal; other

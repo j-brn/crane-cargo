@@ -12,7 +12,7 @@ use crate::nix_build::{self, Mode};
 use crate::real_cargo;
 use crate::request::Subcommand;
 use crate::run_lock;
-use crate::terminal::{self, printable};
+use crate::terminal;
 use crate::workspace::Binary;
 
 const DOC_DIR: &str = "doc";
@@ -132,10 +132,7 @@ fn build_and_install(target: &Path, plan: &Plan) -> Result<Vec<Installed>> {
 }
 
 fn print_installed(path: &Path) {
-    terminal::print(&format!(
-        "installed {}",
-        printable(&path.display().to_string())
-    ));
+    terminal::print(&format!("installed {}", path.display()));
 }
 
 /// Builds the runs of `plan`, copies their binaries into the target directory
@@ -201,7 +198,7 @@ pub(crate) fn install_directory(
 
     if let Some(file) = print {
         for line in install::read(&installed, file)?.lines() {
-            terminal::print(&printable(line));
+            terminal::print(line);
         }
     }
 
