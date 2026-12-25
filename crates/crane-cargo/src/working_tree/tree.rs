@@ -1,4 +1,6 @@
-//! The git repository of the working directory.
+//! The calls to git about the working tree: its root, commits, changed and
+//! untracked files, git directories and the flake it holds, and adding files as
+//! intent-to-add.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

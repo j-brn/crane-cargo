@@ -1,3 +1,6 @@
+//! A call's arguments sorted: what cargo gets, the profile, the selection and
+//! what the program of `run` gets.
+
 use std::slice::Iter;
 
 use anyhow::{Context, Result, bail};

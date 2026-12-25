@@ -295,12 +295,14 @@ pub(crate) fn system_in(config: &str) -> Result<String> {
 ///
 /// Fails when nix fails, its answer is not JSON or it names no lock nodes.
 pub(crate) fn has_unlocked_input(dir: &Path) -> Result<bool> {
-    let metadata = flake_metadata(Command::new("nix").current_dir(dir).args([
+    let output = process::stdout(Command::new("nix").current_dir(dir).args([
         "flake",
         "metadata",
         "--json",
         "--no-write-lock-file",
     ]))?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output).context("cannot read the flake metadata")?;
 
     any_dirty_input(&metadata).context("the flake metadata names no lock nodes")
 }
@@ -313,12 +315,6 @@ fn any_dirty_input(metadata: &serde_json::Value) -> Option<bool> {
             .values()
             .any(|node| node["locked"].get("dirtyRev").is_some()),
     )
-}
-
-fn flake_metadata(command: &mut Command) -> Result<serde_json::Value> {
-    let output = process::stdout(command)?;
-
-    serde_json::from_slice(&output).context("cannot read the flake metadata")
 }
 
 /// Whether a flake offers crane-cargo for a system.

@@ -27,7 +27,7 @@ impl BaseKind {
     /// The base kind `subcommand` inherits as Nix plans it, or `None` when it
     /// takes no workspace base.
     pub(crate) fn of(subcommand: Subcommand) -> Option<Self> {
-        match subcommand.planned() {
+        match subcommand {
             Subcommand::Test => Some(Self::TestBuild),
             Subcommand::Build | Subcommand::Run => Some(Self::Package),
             Subcommand::Clippy => Some(Self::Clippy),

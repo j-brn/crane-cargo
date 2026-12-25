@@ -201,22 +201,19 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
         .prefix(".crane-cargo-")
         .tempfile_in(directory)
         .with_context(|| format!("cannot write in {}", directory.display()))?;
-    let mut source = File::open(from).with_context(|| format!("cannot copy {}", from.display()))?;
+    let cannot_copy = || format!("cannot copy {}", from.display());
+    let mut source = File::open(from).with_context(cannot_copy)?;
 
-    io::copy(&mut source, temporary.as_file_mut())
-        .with_context(|| format!("cannot copy {}", from.display()))?;
+    io::copy(&mut source, temporary.as_file_mut()).with_context(cannot_copy)?;
 
     // Store files are read-only, the copy is not.
-    let mut permissions = source
-        .metadata()
-        .with_context(|| format!("cannot copy {}", from.display()))?
-        .permissions();
+    let mut permissions = source.metadata().with_context(cannot_copy)?.permissions();
 
     permissions.set_mode(permissions.mode() | 0o200);
     temporary
         .as_file()
         .set_permissions(permissions)
-        .with_context(|| format!("cannot copy {}", from.display()))?;
+        .with_context(cannot_copy)?;
     // Closed first, so that starting the program at `to` never finds it open for writing.
     temporary
         .into_temp_path()
