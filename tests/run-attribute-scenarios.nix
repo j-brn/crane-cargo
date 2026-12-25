@@ -4,6 +4,9 @@
   devWith,
   release,
   guarded,
+  unguarded,
+  checkGuard,
+  fails,
 }:
 let
   dev = devWith { };
@@ -44,4 +47,9 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   (devWith { dontStrip = null; }).doRemapPathPrefix == false
 ) "the dev package run keeps remapping off when dontStrip is null";
+assert lib.assertMsg (fails (checkGuard unguarded)
+  .drvPath) "a run without the guard passes the guard assertion";
+assert lib.assertMsg (
+  (checkGuard guarded).drvPath == guarded.drvPath
+) "a guarded run fails the guard assertion";
 true

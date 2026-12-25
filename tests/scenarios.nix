@@ -569,90 +569,21 @@ let
     inherit lib pkgs;
     inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) guard;
   };
-  testOn =
-    workspace: base:
-    workspace.plan (
-      request
-      // {
-        inherit base;
-        cargoArgs = [
-          "-p"
-          "leaf"
-        ];
-      }
-    );
-  onOtherDeps = testOn defaultWorkspace (
-    extraArgs.bases {
-      subcommand = "test";
-      profile = "dev";
-    }
-  );
-  onUnrecorded = testOn defaultWorkspace pkgs.hello;
-  onNullSource = testOn defaultWorkspace (testBase // { src = null; });
-  onFlakeWithoutBases = testOn defaultWorkspace {
-    flake = builtins.unsafeDiscardStringContext "path:${nixpkgs.outPath}?narHash=${nixpkgs.narHash}";
-  };
-  onSameSource = testOn defaultWorkspace testBase;
-  onEditedTree = testOn (editedWorkspace incrementEdit { }) testBase;
-  onForeignOutPath = testOn (editedWorkspace incrementEdit { }) (
-    testBase // { inherit (pkgs.hello) outPath; }
-  );
-  onOtherBuild = testOn defaultWorkspace (
-    (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).bases {
-      subcommand = "test";
-      profile = "dev";
-    }
-  );
-  depsPath = defaultWorkspace.checks.deps.drvPath;
-  proposalScenariosHold = import ./proposal-scenarios.nix {
-    inherit
-      lib
-      pkgs
-      defaultWorkspace
-      extraArgs
-      ;
-  };
-
   baseAssertions =
-    assert proposalScenariosHold;
-    assert lib.assertMsg (
-      onOtherDeps.artifacts.drvPath == depsPath && onOtherDeps.notes != [ ] && !onOtherDeps.workspaceBase
-    ) "a base on other dependencies is inherited";
-    assert lib.assertMsg (
-      onUnrecorded.artifacts.drvPath == depsPath
-      && onUnrecorded.notes != [ ]
-      && !onUnrecorded.workspaceBase
-    ) "a base without its source and dependency base is inherited";
-    assert lib.assertMsg (
-      onNullSource.artifacts.drvPath == depsPath
-      && onNullSource.notes != [ ]
-      && !onNullSource.workspaceBase
-    ) "a base whose source is null is inherited";
-    assert lib.assertMsg (
-      onFlakeWithoutBases.artifacts.drvPath == depsPath
-      && onFlakeWithoutBases.notes != [ ]
-      && !onFlakeWithoutBases.workspaceBase
-    ) "a flake without crane-cargo bases yields a base";
-    assert lib.assertMsg (
-      onSameSource.artifacts.drvPath == testBase.drvPath
-      && onSameSource.workspaceBase
-      && !lib.elem "guard" (builtins.head onSameSource.runs).outputs
-    ) "a run on a base of its own source is not plain";
-    assert lib.assertMsg (
-      onEditedTree.artifacts.drvPath == testBase.drvPath
-      && onEditedTree.notes == [ ]
-      && onEditedTree.workspaceBase
-    ) "a base built the way the tree builds it, from another source, is inherited";
-    assert lib.assertMsg (
-      onForeignOutPath.workspaceBase
-      && onForeignOutPath.artifacts.outPath == testBase.outPath
-      && map (run: run.drvPath) onForeignOutPath.runs == map (run: run.drvPath) onEditedTree.runs
-    ) "a base whose outPath differs from its derivation hands the run that outPath";
-    assert lib.assertMsg (
-      onOtherBuild.artifacts.drvPath == depsPath
-      && onOtherBuild.notes != [ ]
-      && !onOtherBuild.workspaceBase
-    ) "a base not built the way the tree builds it is not inherited";
+    assert import ./base-choice-scenarios.nix {
+      inherit
+        lib
+        pkgs
+        nixpkgs
+        defaultWorkspace
+        extraArgs
+        workspaceWith
+        editedWorkspace
+        incrementEdit
+        testBase
+        request
+        ;
+    };
     assert lib.assertMsg (import ./run-attribute-scenarios.nix {
       inherit lib;
       devWith =
@@ -667,12 +598,10 @@ let
           profile = "release";
         }).run;
       guarded = buildRun;
+      unguarded = checks.nextest;
+      inherit (guardModule) checkGuard;
+      inherit fails;
     }) "run attributes";
-    assert lib.assertMsg (fails (guardModule.checkGuard checks.nextest)
-      .drvPath) "a run without the guard passes the guard assertion";
-    assert lib.assertMsg (
-      (guardModule.checkGuard buildRun).drvPath == buildRun.drvPath
-    ) "a guarded run fails the guard assertion";
     pkgs.runCommand "base-assertions" { } ''touch "$out"'';
 in
 lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") checks
