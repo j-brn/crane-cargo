@@ -6,20 +6,37 @@
   guardSource,
 }:
 let
+  commonArgs = {
+    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+    cargoVendorDir = craneLib.vendorCargoDeps { src = guardSource; };
+    strictDeps = true;
+    doCheck = false;
+  };
+
+  # Both packages in one call, so that the two builds share every compiled dependency.
+  cargoArtifacts = craneLib.buildDepsOnly (
+    commonArgs
+    // {
+      pname = "crane-cargo";
+      src = guardSource;
+      cargoExtraArgs = "--locked -p crane-cargo -p crane-cargo-guard";
+    }
+  );
+
   buildBinary =
     pname: src:
-    craneLib.buildPackage {
-      inherit pname src;
-      inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
-      cargoExtraArgs = "--locked -p ${pname}";
-      strictDeps = true;
-      doCheck = false;
-      meta = {
-        inherit ((lib.importTOML (../crates + "/${pname}/Cargo.toml")).package) description;
-        mainProgram = pname;
-        license = lib.licenses.mit;
-      };
-    };
+    craneLib.buildPackage (
+      commonArgs
+      // {
+        inherit pname src cargoArtifacts;
+        cargoExtraArgs = "--locked -p ${pname}";
+        meta = {
+          inherit ((lib.importTOML (../crates + "/${pname}/Cargo.toml")).package) description;
+          mainProgram = pname;
+          license = lib.licenses.mit;
+        };
+      }
+    );
 in
 {
   cli = buildBinary "crane-cargo" cliSource;
