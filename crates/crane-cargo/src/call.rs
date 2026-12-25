@@ -17,7 +17,7 @@ use crate::nix::{self, Evaluation, Offer, Plan};
 use crate::process;
 use crate::real_cargo::{self, Reason};
 use crate::recorded_base::{BaseFiles, BaseKind};
-use crate::recorded_plan::{Key, Live, RecordedPlans};
+use crate::recorded_plan::{self, Live, RecordedPlans};
 use crate::request::{Base, Request, Subcommand};
 use crate::terminal::{self, printable};
 use crate::working_tree::{self, FlakeDir, WorkingTree};
@@ -337,7 +337,7 @@ impl Call {
         request.base = base.cloned();
 
         let evaluation = Evaluation::new(&self.system, &request);
-        let key = Key::new(&self.flake_dir, &evaluation);
+        let key = recorded_plan::key_of(&self.flake_dir, &evaluation);
 
         let kind_and_profile =
             BaseKind::of(self.subcommand).map(|kind| (kind, request.profile.as_str()));

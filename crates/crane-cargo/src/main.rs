@@ -14,6 +14,7 @@ mod filter;
 mod install;
 mod nix;
 mod nix_build;
+mod plan_record;
 mod process;
 mod real_cargo;
 mod record_file;
