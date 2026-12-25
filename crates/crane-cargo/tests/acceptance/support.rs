@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tempfile::TempDir;
 
-const LIBRARY: &str = env!("CARGO_MANIFEST_DIR");
+const LIBRARY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_crane-cargo");
 /// The recorded base of `test` on the dev profile.
 pub(crate) const TEST_BUILD: &str = "test-build-dev-base";

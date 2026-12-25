@@ -9,7 +9,7 @@ craneLib.buildPackage {
   strictDeps = true;
   doCheck = false;
   meta = {
-    description = (lib.importTOML ../Cargo.toml).package.description;
+    description = (lib.importTOML ../crates/crane-cargo/Cargo.toml).package.description;
     mainProgram = "crane-cargo";
     license = lib.licenses.mit;
   };

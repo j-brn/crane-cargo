@@ -27,18 +27,28 @@
 
       mkCraneLib = pkgs: (crane.mkLib pkgs).overrideScope (_: _: { stdenvSelector = moldStdenv; });
 
-      crateSource = nixpkgs.lib.fileset.toSource {
-        root = ./.;
-        fileset = nixpkgs.lib.fileset.unions [
-          ./Cargo.toml
-          ./Cargo.lock
-          ./clippy.toml
-          ./src
-        ];
-      };
+      crateSource =
+        let
+          inherit (nixpkgs) lib;
+          crates = lib.attrNames (builtins.readDir ./crates);
+        in
+        lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions (
+            [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./clippy.toml
+            ]
+            ++ lib.concatMap (crate: [
+              (./crates + "/${crate}/Cargo.toml")
+              (./crates + "/${crate}/src")
+            ]) crates
+          );
+        };
 
-      # The unit tests of src/cargo_args/flag.rs check their value flags against
-      # the llvm-cov routing table.
+      # The unit tests of crates/crane-cargo/src/cargo_args/flag.rs check their
+      # value flags against the llvm-cov routing table.
       llvmCovRoutingTable =
         let
           inherit (nixpkgs) lib;

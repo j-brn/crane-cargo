@@ -1,12 +1,17 @@
-[package]
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.metadata.crane]
 name = "crane-cargo"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox"
 license = "MIT"
 
-[dependencies]
+[workspace.dependencies]
 anstream = { version = "1", default-features = false, features = ["auto"] }
 anstyle = { version = "1", default-features = false }
 anstyle-parse = { version = "1", default-features = false, features = ["utf8"] }
@@ -19,5 +24,5 @@ serde_json = "1"
 tempfile = "3"
 walkdir = "2"
 
-[lints.clippy]
+[workspace.lints.clippy]
 too_many_lines = "warn"

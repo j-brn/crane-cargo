@@ -1,0 +1,28 @@
+[package]
+name = "crane-cargo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Runs cargo test, build, run, check, clippy, doc, llvm-cov and tarpaulin through crane in the Nix sandbox"
+license.workspace = true
+default-run = "crane-cargo"
+
+[[bin]]
+name = "crane-cargo"
+path = "src/main.rs"
+
+[dependencies]
+anstream.workspace = true
+anstyle.workspace = true
+anstyle-parse.workspace = true
+anyhow.workspace = true
+cargo_metadata.workspace = true
+clap.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+walkdir.workspace = true
+
+[lints]
+workspace = true
