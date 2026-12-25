@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Artifact, BuildScript, Message, PackageId};
 
-use super::BASE_NONE_HINT;
-use super::build_script::ExecutedBuildScript;
-use super::dep_info::DepInfo;
-use super::normalize::normalize;
-use super::report::report;
-use super::state::{Stamp, State};
+use crate::BASE_NONE_HINT;
+use crate::build_script::ExecutedBuildScript;
+use crate::dep_info::DepInfo;
+use crate::normalize::normalize;
+use crate::report::report;
+use crate::state::{Stamp, State};
 
 const NO_MESSAGES: &str = "no cargo messages were captured; pass --cargo-message-format json-render-diagnostics to nextest or --message-format json-render-diagnostics to cargo";
 const CARGO_REASONS: [&str; 2] = ["compiler-artifact", "build-script-executed"];
@@ -245,8 +245,8 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::super::state::Stamped;
     use super::*;
+    use crate::state::Stamped;
 
     const HASH: &str = "0123456789abcdef";
 

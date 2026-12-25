@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-pub(super) fn normalize(base: &Path, path: &Path) -> PathBuf {
+pub(crate) fn normalize(base: &Path, path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
 
     for component in base.join(path).components() {

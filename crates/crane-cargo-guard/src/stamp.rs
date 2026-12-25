@@ -9,10 +9,10 @@ use anyhow::{Context, Result};
 use crane_cargo_members::Member;
 use walkdir::WalkDir;
 
-use super::normalize::normalize;
-use super::precondition::precondition;
-use super::report::report;
-use super::state::{Stamp, Stamped, State};
+use crate::normalize::normalize;
+use crate::precondition::precondition;
+use crate::report::report;
+use crate::state::{Stamp, Stamped, State};
 
 impl Stamped {
     fn decide(state: &State, members: &[Member]) -> Self {
@@ -151,8 +151,8 @@ mod tests {
 
     use cargo_metadata::PackageId;
 
-    use super::super::fixture::set_mtime;
     use super::*;
+    use crate::fixture::set_mtime;
 
     fn package_id(name: &str) -> PackageId {
         Member::fixture(name, "", false).id

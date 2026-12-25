@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use crane_cargo_members::Member;
 
-use super::normalize::normalize;
+use crate::normalize::normalize;
 
 /// A package's build script as cargo executed it.
 pub(crate) struct ExecutedBuildScript<'a> {
@@ -109,8 +109,8 @@ fn watched_paths(output: &str, package_dir: &Path) -> Option<Vec<PathBuf>> {
 mod tests {
     use std::time::Duration;
 
-    use super::super::fixture::set_mtime;
     use super::*;
+    use crate::fixture::set_mtime;
 
     const STAMPED_AT_SECS: u64 = 1_000;
 

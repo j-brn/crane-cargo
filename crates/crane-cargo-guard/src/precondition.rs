@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
-use super::BASE_NONE_HINT;
+use crate::BASE_NONE_HINT;
 
 // 2000-01-01T00:00:00Z. crane archives artifacts with modification time 1, so a newer one was
 // touched after archiving.
@@ -81,8 +81,8 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::super::fixture::set_mtime;
     use super::*;
+    use crate::fixture::set_mtime;
 
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

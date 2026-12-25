@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use walkdir::{Error, WalkDir};
 
-use super::report::report;
-use super::state::State;
+use crate::report::report;
+use crate::state::State;
 
 /// Compares the run's source tree with the base's and writes the state file into `state_dir`.
 /// Both trees are absolute paths.
