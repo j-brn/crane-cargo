@@ -1,4 +1,4 @@
-//! The precondition step: fails when an inherited artifact is too new for cargo's freshness check to be trusted.
+//! The precondition of a run: fails when an inherited artifact is too new for cargo's freshness check to be trusted.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
 use super::BASE_NONE_HINT;
-use super::state::State;
 
 // 2000-01-01T00:00:00Z. crane archives artifacts with modification time 1, so a newer one was
 // touched after archiving.
@@ -18,12 +17,8 @@ const MAX_LISTED_OFFENDERS: usize = 10;
 ///
 /// # Errors
 ///
-/// Fails when the state file is missing or not stamped, the target directory is missing, or an
-/// artifact is too new.
-pub(crate) fn precondition(state_dir: &Path) -> Result<()> {
-    let state = State::read(state_dir)?;
-    let target_dir = &state.stamp_info()?.target_dir;
-
+/// Fails when the target directory is missing or cannot be read, or an artifact is too new.
+pub(crate) fn precondition(target_dir: &Path) -> Result<()> {
     if !target_dir.is_dir() {
         bail!(
             "the target directory {} does not exist",
@@ -85,31 +80,9 @@ fn recent_artifacts(target_dir: &Path) -> Result<Vec<PathBuf>> {
 mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::time::SystemTime;
 
     use super::super::fixture::set_mtime;
-    use super::super::state::{Stamp, Stamped};
     use super::*;
-
-    fn stamped_state(target: &Path) -> State {
-        State {
-            stamp: Some(Stamp {
-                time: SystemTime::now(),
-                workspace_root: "/ws".into(),
-                target_dir: target.to_path_buf(),
-                members: Vec::new(),
-                stamped: Stamped::default(),
-            }),
-            ..State::default()
-        }
-    }
-
-    fn precondition_in(target: &Path) -> Result<()> {
-        let state_dir = target.parent().unwrap().join("state");
-        stamped_state(target).write(&state_dir)?;
-
-        precondition(&state_dir)
-    }
 
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -125,14 +98,14 @@ mod tests {
         fs::write(target.join("a.o"), "x").unwrap();
         set_mtime(&target.join("a.o"), 1);
 
-        precondition_in(&target).unwrap();
+        precondition(&target).unwrap();
     }
 
     #[test]
     fn a_recent_file_fails() {
         let (_dir, target) = setup();
         fs::write(target.join("a.o"), "x").unwrap();
-        let error = precondition_in(&target).unwrap_err();
+        let error = precondition(&target).unwrap_err();
 
         assert!(format!("{error:#}").contains("a.o"));
     }
@@ -142,7 +115,7 @@ mod tests {
         let (_dir, target) = setup();
         fs::write(target.join(".cargo-lock"), "").unwrap();
 
-        precondition_in(&target).unwrap();
+        precondition(&target).unwrap();
     }
 
     #[test]
@@ -152,13 +125,13 @@ mod tests {
         fs::write(&outside, "x").unwrap();
         symlink(&outside, target.join("link")).unwrap();
 
-        assert!(precondition_in(&target).is_err());
+        assert!(precondition(&target).is_err());
     }
 
     #[test]
     fn a_missing_target_dir_fails() {
         let (dir, _target) = setup();
 
-        assert!(precondition_in(&dir.path().join("absent")).is_err());
+        assert!(precondition(&dir.path().join("absent")).is_err());
     }
 }

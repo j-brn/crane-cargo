@@ -12,7 +12,6 @@ mod stamp;
 mod state;
 mod verify;
 
-pub(crate) use precondition::precondition;
 pub(crate) use record::record;
 pub(crate) use report::{REPORT_PREFIX, report};
 pub(crate) use stamp::stamp;

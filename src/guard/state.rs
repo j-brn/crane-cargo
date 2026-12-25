@@ -44,7 +44,6 @@ impl Stamped {
 pub(crate) struct Stamp {
     pub(crate) time: SystemTime,
     pub(crate) workspace_root: PathBuf,
-    pub(crate) target_dir: PathBuf,
     pub(crate) members: Vec<Member>,
     pub(crate) stamped: Stamped,
 }

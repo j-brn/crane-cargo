@@ -324,7 +324,8 @@ pub(crate) enum GuardStep {
         #[arg(long)]
         state: PathBuf,
     },
-    /// Give the recorded paths a current modification time.
+    /// Give the recorded paths a current modification time and fail when an inherited
+    /// artifact is too new.
     Stamp {
         /// The directory that holds the guard's state file.
         #[arg(long)]
@@ -332,12 +333,6 @@ pub(crate) enum GuardStep {
         /// The directory cargo runs in.
         #[arg(long)]
         working_dir: PathBuf,
-    },
-    /// Fail when the inherited artifacts are not older than every stamped path.
-    Precondition {
-        /// The directory that holds the guard's state file.
-        #[arg(long)]
-        state: PathBuf,
     },
     /// Fail when cargo reported a unit as fresh although one of its inputs was recorded.
     Verify {

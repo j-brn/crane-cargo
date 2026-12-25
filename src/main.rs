@@ -81,7 +81,6 @@ fn guard_step(step: GuardStep) -> Result<()> {
             state,
         } => guard::record(&source, &base_source, &state),
         GuardStep::Stamp { state, working_dir } => guard::stamp(&state, &working_dir),
-        GuardStep::Precondition { state } => guard::precondition(&state),
         GuardStep::Verify {
             state,
             messages,

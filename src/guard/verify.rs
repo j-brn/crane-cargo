@@ -363,7 +363,6 @@ mod tests {
                 stamp: Some(Stamp {
                     time: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
                     workspace_root: self.root.clone(),
-                    target_dir: self.root.join("target"),
                     members: Vec::new(),
                     stamped: Stamped {
                         packages: stamped.iter().map(|name| self.package_id(name)).collect(),

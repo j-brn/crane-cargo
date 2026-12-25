@@ -14,8 +14,8 @@ craneCargoGuardRecord() {
 }
 
 craneCargoGuardStamp() {
-  "@craneCargo@" guard stamp --state "@state@" --working-dir "$PWD"
-  "@craneCargo@" guard precondition --state "@state@"
+  # Cargo's errors end up in the guard's message, which would show color codes as text.
+  CARGO_TERM_COLOR=never "@craneCargo@" guard stamp --state "@state@" --working-dir "$PWD"
 }
 
 craneCargoGuardVerify() {

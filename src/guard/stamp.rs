@@ -1,4 +1,5 @@
-//! The stamp step: make cargo see changed sources as newer than the inherited artifacts.
+//! The stamp step: make cargo see changed sources as newer than the inherited artifacts, and fail
+//! when an artifact is too new for that.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -8,6 +9,7 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use super::normalize::normalize;
+use super::precondition::precondition;
 use super::report::report;
 use super::state::{Stamp, Stamped, State};
 use crate::workspace::{self, Member, Workspace};
@@ -69,12 +71,13 @@ impl Stamped {
     }
 }
 
-/// Gives the packages of the recorded paths a current modification time and records what it did
-/// in the state file.
+/// Gives the packages of the recorded paths a current modification time, records what it did in
+/// the state file and checks that the inherited artifacts are old enough.
 ///
 /// # Errors
 ///
-/// Fails when the state file is missing, cargo cannot read the workspace or any path cannot be stamped.
+/// Fails when the state file is missing or cannot be written, cargo cannot read the workspace, any
+/// path cannot be stamped, the target directory is missing or an inherited artifact is too new.
 pub(crate) fn stamp(state_dir: &Path, working_dir: &Path) -> Result<()> {
     let mut state = State::read(state_dir)?;
     let workspace = Workspace::load(working_dir)?;
@@ -98,12 +101,13 @@ pub(crate) fn stamp(state_dir: &Path, working_dir: &Path) -> Result<()> {
     state.stamp = Some(Stamp {
         time,
         workspace_root: workspace.root,
-        target_dir,
         members: workspace.members,
         stamped,
     });
 
-    state.write(state_dir)
+    state.write(state_dir)?;
+
+    precondition(&target_dir)
 }
 
 fn stamp_tree(root: &Path, skipped: &[&Path], time: SystemTime) -> Result<()> {
