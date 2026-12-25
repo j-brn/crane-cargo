@@ -47,11 +47,7 @@ enum Keep {
 ///
 /// Fails when the plan cannot be evaluated.
 pub(crate) fn without(evaluate: impl FnOnce(Option<&Base>) -> Result<Plan>) -> Result<Chosen> {
-    Ok(Chosen {
-        plan: evaluate(None)?,
-        warning: None,
-        keep: Keep::Nothing,
-    })
+    Ok(Chosen::new(evaluate(None)?, Keep::Nothing))
 }
 
 /// The plan on the workspace base of `--base <rev>`, or on the dependency base
@@ -143,21 +139,28 @@ fn on_clean_tree(
 
         match search.accepted(&head, at_head, own, build, &mut evaluate) {
             Ok((picked, revision)) => {
-                return Ok(Chosen::picked(picked, search.files, revision, head, true));
+                return Ok(Chosen::new(
+                    picked,
+                    Keep::Picked {
+                        files: search.files,
+                        revision,
+                        head,
+                        on_clean_tree: true,
+                    },
+                ));
             }
             Err(Some(reason)) => plan.notes.push(format!("no workspace base: {reason}")),
             Err(None) => {}
         }
     }
 
-    Ok(Chosen {
+    Ok(Chosen::new(
         plan,
-        warning: None,
-        keep: Keep::TreeBase {
+        Keep::TreeBase {
             files: search.files,
             head,
         },
-    })
+    ))
 }
 
 fn on_dirty_tree(
@@ -176,7 +179,15 @@ fn on_dirty_tree(
     let build = base_to_build(&record, &head, known);
 
     match search.accepted(&head, at_head, own, Some(build), &mut evaluate) {
-        Ok((plan, revision)) => Ok(Chosen::picked(plan, search.files, revision, head, false)),
+        Ok((plan, revision)) => Ok(Chosen::new(
+            plan,
+            Keep::Picked {
+                files: search.files,
+                revision,
+                head,
+                on_clean_tree: false,
+            },
+        )),
         Err(reason) => {
             let mut plan = evaluate(None)?;
 
@@ -184,11 +195,7 @@ fn on_dirty_tree(
                 plan.notes.push(format!("no workspace base: {reason}"));
             }
 
-            Ok(Chosen {
-                plan,
-                warning: None,
-                keep: Keep::Nothing,
-            })
+            Ok(Chosen::new(plan, Keep::Nothing))
         }
     }
 }
@@ -223,22 +230,11 @@ fn unlink(link: &Path) {
 }
 
 impl Chosen {
-    fn picked(
-        plan: Plan,
-        files: BaseFiles,
-        revision: Commit,
-        head: Commit,
-        on_clean_tree: bool,
-    ) -> Self {
+    fn new(plan: Plan, keep: Keep) -> Self {
         Self {
             plan,
             warning: None,
-            keep: Keep::Picked {
-                files,
-                revision,
-                head,
-                on_clean_tree,
-            },
+            keep,
         }
     }
 
@@ -330,11 +326,7 @@ impl Chosen {
             }
         };
 
-        Ok(Self {
-            plan: evaluate(None)?,
-            warning: None,
-            keep,
-        })
+        Ok(Self::new(evaluate(None)?, keep))
     }
 
     /// Records the working tree's own base at `HEAD` once its outputs are
