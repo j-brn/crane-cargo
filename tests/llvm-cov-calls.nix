@@ -138,7 +138,7 @@ let
     }
     {
       failure = "a report flag in defaultArgs.llvmCov does not reach the reports of the check";
-      check =
+      run =
         (workspaceWith {
           defaultArgs.llvmCov = [
             "--workspace"
@@ -149,12 +149,54 @@ let
       test = "--workspace";
       reports = "--workspace --ignore-filename-regex generated";
     }
+    {
+      failure = "a bare nextest gets no default arguments";
+      cargoArgs = [ "nextest" ];
+      command = "nextest";
+      test = "--workspace";
+      reports = "--workspace";
+    }
+    {
+      failure = "a bare test gets no default arguments";
+      cargoArgs = [ "test" ];
+      test = "--workspace";
+      reports = "--workspace";
+    }
+    {
+      failure = "a leading test is not dropped from the llvm-cov arguments";
+      cargoArgs = [ "test" ] ++ leaf;
+      test = "-p leaf";
+      reports = "-p leaf";
+    }
+    {
+      failure = "a leading test in defaultArgs.llvmCov is not dropped";
+      inherit
+        (runOf (workspaceWith { defaultArgs.llvmCov = [ "test" ] ++ leaf; }) {
+          subcommand = "llvm-cov";
+        })
+        run
+        ;
+      test = "-p leaf";
+      reports = "-p leaf";
+    }
+    {
+      failure = "a bare test does not win over a nextest in defaultArgs.llvmCov";
+      inherit
+        (runOf (workspaceWith { defaultArgs.llvmCov = [ "nextest" ] ++ leaf; }) {
+          subcommand = "llvm-cov";
+          cargoArgs = [ "test" ];
+        })
+        run
+        ;
+      test = "-p leaf";
+      reports = "-p leaf";
+    }
   ];
   llvmCovCallsHold = lib.all (
     row:
     let
       run =
-        row.check or (runOf defaultWorkspace {
+        row.run or (runOf defaultWorkspace {
           subcommand = "llvm-cov";
           inherit (row) cargoArgs;
         }).run;
