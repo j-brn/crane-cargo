@@ -36,7 +36,7 @@ const REPOSITORY_VARIABLES: [&str; 6] = [
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
-const PLANS: &str = "plans";
+pub(crate) const PLANS: &str = "plans";
 const CACHE: &str = "fixture-cache";
 
 pub(crate) struct Repo {

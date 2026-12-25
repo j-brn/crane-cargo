@@ -6,7 +6,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::support::{
-    BINARY, Repo, TEST_BUILD, git, git_dir_file, plans_file, plans_json, record_dir_in,
+    BINARY, PLANS, Repo, TEST_BUILD, git, git_dir_file, plans_file, plans_json, record_dir_in,
     record_json, run_in, short, tool, unique_stamp,
 };
 
@@ -262,7 +262,7 @@ fn a_plan_planted_in_the_git_directory_is_ignored() {
     assert_ne!(plan["runs"], Value::from(vec![other.clone()]));
     plan["runs"] = vec![other].into();
     plan["notes"] = vec![MARKER].into();
-    plant(&repo, "plans", &planted);
+    plant(&repo, PLANS, &planted);
 
     repo.call_verbose(&["check"])
         .assert_success()
@@ -316,7 +316,7 @@ fn a_relative_cache_variable_falls_back_to_the_home_directory() {
 
     let records = record_dir_in(&home.path().join(".cache"), &repo);
 
-    assert!(records.join("plans.json").is_file());
+    assert!(records.join(format!("{PLANS}.json")).is_file());
     assert!(!plans_file(&repo).exists());
     assert!(!repo.workspace().join("relative").exists());
 }
@@ -338,7 +338,7 @@ fn without_a_cache_directory_a_call_warns_once_and_records_nothing() {
         "{}",
         outcome.all()
     );
-    assert!(!git_dir_file(&repo, "plans.json").exists());
+    assert!(!git_dir_file(&repo, &format!("{PLANS}.json")).exists());
     assert!(!git_dir_file(&repo, &format!("{TEST_BUILD}.json")).exists());
     assert!(!repo.workspace().join("relative").exists());
 }
