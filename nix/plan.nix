@@ -271,8 +271,9 @@ in
     `test`. A nextest run with `cargoArgs` is plain and single-partition. The
     `checkArgs` of the workspace reach the nextest, doctest, llvm-cov and
     tarpaulin runs but not the test build. `base` is null, a workspace base
-    derivation or `{ flake = ref; proposed = path; }`, where `proposed`, the
-    derivation path expected for the base, is optional; a run on a workspace
+    derivation or `{ flake = ref; workspace = directory; proposed = path; }`, where
+    `workspace`, whose entry under `workspaces` gives the base, and `proposed`,
+    the derivation path expected for the base, are optional; a run on a workspace
     base built from another source carries the guard. `workspaceBase` tells
     whether the runs inherit a workspace base; `treeBase` is the working tree's
     own base derivation, as `bases` gives it, or null for a subcommand without

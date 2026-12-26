@@ -68,6 +68,34 @@ let
     testOn defaultWorkspace
       (workspaceWith { overrides.testBuild.postPatch = incrementEdit; }).checks.testBuild;
 
+  # Every reference names a flake with these attributes, so a request needs no locked one.
+  candidateIn =
+    offered: named:
+    (builtins.scopedImport {
+      builtins = builtins // {
+        getFlake = _: { lib.crane-cargo.${pkgs.stdenv.hostPlatform.system} = offered; };
+      };
+    } ../nix/base.nix { inherit lib pkgs; }).candidate
+      {
+        base = {
+          flake = "offering";
+        }
+        // named;
+        subcommand = "test";
+        profile = "dev";
+      };
+  basesNamed = name: { bases = { subcommand, profile }: "${name} ${subcommand} ${profile}"; };
+  several = basesNamed "top level" // {
+    workspaces = {
+      tools = basesNamed "tools";
+      "services/api" = basesNamed "api";
+    };
+  };
+  ofApi = candidateIn several { workspace = "services/api"; };
+  ofUnlisted = candidateIn several { workspace = "unlisted"; };
+  ofOnlyTopLevel = candidateIn (basesNamed "top level") { workspace = "tools"; };
+  ofNoWorkspace = candidateIn several { };
+
   inheritsDepsWithNote =
     planned:
     planned.artifacts.drvPath == treeDeps.drvPath && planned.notes != [ ] && !planned.workspaceBase;
@@ -106,4 +134,17 @@ assert lib.assertMsg (
 ) "a base whose outPath differs from its derivation hands the run that outPath";
 assert lib.assertMsg (inheritsDepsWithNote onOtherBuild)
   "a base not built the way the tree builds it is not inherited";
+assert lib.assertMsg (
+  ofApi.candidate == "api test dev" && ofApi.notes == [ ]
+) "the base of a named workspace does not come from its entry";
+assert lib.assertMsg (lib.all
+  (named: named.candidate == null && lib.any (lib.hasInfix "bases for the workspace") named.notes)
+  [
+    ofUnlisted
+    ofOnlyTopLevel
+  ]
+) "a flake without the named workspace offers a base";
+assert lib.assertMsg (
+  ofNoWorkspace.candidate == "top level test dev"
+) "a request that names no workspace does not get the top-level bases";
 true

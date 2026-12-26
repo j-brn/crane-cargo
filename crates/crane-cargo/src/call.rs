@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use crate::after_run::{self, AfterRun};
 use crate::base_candidates::{self, Search};
 use crate::base_choice::{self, Chosen};
-use crate::cache_dir::RecordRoot;
+use crate::cache_dir::{self, RecordRoot};
 use crate::cargo_args::{Parsed, Rejected};
 use crate::cli::{BaseFlag, OwnFlags};
 use crate::filter::Changed;
@@ -54,10 +54,10 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
 
     terminal::set_verbose(parsed.as_ref().is_ok_and(|parsed| parsed.verbose));
 
-    let Some(project) = project(own.evaluate)? else {
+    let Some((project, workspace)) = project(own.evaluate)? else {
         return real_cargo::hand_over(Reason::NotAProject);
     };
-    let call = Call::open(subcommand, own, parsed?, project)?;
+    let call = Call::open(subcommand, own, parsed?, project, workspace?)?;
     let (request, chosen) = call.plan_with_untracked()?;
 
     for note in &chosen.plan.notes {
@@ -81,16 +81,58 @@ pub(crate) fn run(subcommand: Subcommand, own: OwnFlags, args: &[String]) -> Res
 struct Project {
     tree: WorkingTree,
     flake_dir: FlakeDir,
-    system: String,
+    source: Source,
+}
+
+// The plan that answers a call, with where its records and links are.
+struct Source {
+    // The name of its entry under `workspaces`, or none for the top-level plan.
+    workspace: Option<String>,
+    attribute: String,
     link_dir: PathBuf,
     record_root: RecordRoot,
-    record_dir: Option<PathBuf>,
+    record_dir: Result<PathBuf>,
     plans: RecordedPlans,
 }
 
+impl Source {
+    fn new(
+        workspace: Option<String>,
+        part: &Path,
+        git_dir: &Path,
+        system: &str,
+        plans: impl FnOnce(Option<&Path>) -> RecordedPlans,
+    ) -> Self {
+        let record_root = RecordRoot::of_user(part);
+        let record_dir = record_root.dir(git_dir);
+
+        Self {
+            attribute: nix::plan_attribute(system, workspace.as_deref()),
+            workspace,
+            link_dir: git_dir.join(cache_dir::DIR_NAME).join(part),
+            record_root,
+            plans: plans(record_dir.as_deref().ok()),
+            record_dir,
+        }
+    }
+}
+
+// The name under `workspaces` of the Cargo workspace at `root`. Nix cannot
+// quote a `"` in an attribute path and would read the name as another entry's.
+fn name_in_flake(flake_dir: &Path, root: &Path) -> Option<String> {
+    match root.strip_prefix(flake_dir).ok()?.to_str()? {
+        "" => Some(".".to_owned()),
+        relative => (!relative.contains('"')).then(|| relative.to_owned()),
+    }
+}
+
 // A plan recorded for the content now was evaluated from the same flake, so
-// the flake still offers crane-cargo and is not asked again.
-fn project(force: bool) -> Result<Option<Project>> {
+// the flake still offers it and is not asked again. A call outside every Cargo
+// workspace fails only when the flake offers crane-cargo, so the error of
+// loading the workspace is returned with the project. The content is taken
+// before the flake is asked, so that an edit in between is not recorded as what
+// the flake was asked for.
+fn project(force: bool) -> Result<Option<(Project, Result<Workspace>)>> {
     let Some(tree) = WorkingTree::open()? else {
         return Ok(None);
     };
@@ -100,47 +142,77 @@ fn project(force: bool) -> Result<Option<Project>> {
 
     terminal::status("Evaluating", "the flake");
 
+    let workspace = Workspace::load(Path::new("."));
     let config = nix::config()?;
     let system = nix::system_in(&config)?;
     let git_dir = tree.git_dir()?;
-    let record_root = RecordRoot::of_user();
-    let record_dir = record_root.dir(&git_dir);
-    let plans = RecordedPlans::new(record_dir.as_deref().ok(), &config);
-    let live = Live::new(&tree, &flake_dir);
-    let offer = if !force && plans.holds_plan_for_content(&live, flake_dir.relative()) {
-        Offer::Offered
+    let content = workspace.as_ref().ok().and_then(|_| tree.content());
+    let source = |name, part: &Path| {
+        Source::new(name, part, &git_dir, &system, |dir| {
+            RecordedPlans::new(dir, &config, content.clone())
+        })
+    };
+    let named = workspace.as_ref().ok().and_then(|workspace| {
+        let name = name_in_flake(flake_dir.path(), &workspace.root)?;
+        // Not relative to the flake, since two flakes may use the same name.
+        let directory = workspace.root.strip_prefix(tree.root()).ok()?;
+
+        Some(source(Some(name), &Path::new("workspaces").join(directory)))
+    });
+    let top_level = source(None, Path::new(""));
+    let recorded = |source: &Source| {
+        !force
+            && source
+                .plans
+                .holds_plan_for_content(flake_dir.relative(), &source.attribute)
+    };
+    let source = if named.as_ref().is_some_and(recorded) {
+        named
+    } else if recorded(&top_level) {
+        Some(top_level)
     } else {
-        nix::offer(flake_dir.path(), &system)?
+        match nix::offer(flake_dir.path(), &system)? {
+            Offer::Offered {
+                workspaces: Some(names),
+            } if workspace.is_ok() => named.filter(|named| {
+                named
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|name| names.contains(name))
+            }),
+            Offer::Offered { .. } => Some(top_level),
+            Offer::NotOffered => None,
+            Offer::Unevaluated(reason) => {
+                terminal::warning(&format!("running the real cargo: {reason}"));
+
+                None
+            }
+        }
+    };
+    let Some(source) = source else {
+        return Ok(None);
     };
 
-    match offer {
-        Offer::Offered => Ok(Some(Project {
-            plans,
-            link_dir: git_dir.join("crane-cargo"),
-            record_root,
-            record_dir: record_dir
-                .inspect_err(|error| {
-                    terminal::warning(&format!("running without records: {error:#}"));
-                })
-                .ok(),
+    if let Err(error) = &source.record_dir {
+        terminal::warning(&format!("running without records: {error:#}"));
+    }
+
+    Ok(Some((
+        Project {
             tree,
             flake_dir,
-            system,
-        })),
-        Offer::NotOffered => Ok(None),
-        Offer::Unevaluated(reason) => {
-            terminal::warning(&format!("running the real cargo: {reason}"));
-
-            Ok(None)
-        }
-    }
+            source,
+        },
+        workspace,
+    )))
 }
 
-fn resolve_base(tree: &WorkingTree, flake_dir: &FlakeDir, revision: &str) -> Result<Base> {
-    let revision = tree.resolve(revision)?;
+fn resolve_base(project: &Project, revision: &str) -> Result<Base> {
+    let revision = project.tree.resolve(revision)?;
 
     Ok(base_candidates::base_at(
-        &nix::flake_url(tree.root(), flake_dir.relative()),
+        &nix::flake_url(project.tree.root(), project.flake_dir.relative()),
+        project.source.workspace.as_deref(),
         &revision,
         None,
     ))
@@ -159,8 +231,8 @@ impl Call {
         own: OwnFlags,
         mut parsed: Parsed,
         project: Project,
+        workspace: Workspace,
     ) -> Result<Self> {
-        let workspace = Workspace::load(Path::new("."))?;
         let binary = match subcommand {
             Subcommand::Run => {
                 let package = parsed.packages().first().map(String::as_str);
@@ -187,9 +259,7 @@ impl Call {
         let base = match own.base {
             BaseFlag::Automatic => BaseFlag::Automatic,
             BaseFlag::None => BaseFlag::None,
-            BaseFlag::Revision(revision) => {
-                BaseFlag::Revision(resolve_base(&project.tree, &project.flake_dir, &revision)?)
-            }
+            BaseFlag::Revision(revision) => BaseFlag::Revision(resolve_base(&project, &revision)?),
         };
 
         Ok(Self {
@@ -234,7 +304,7 @@ impl Call {
         }
 
         self.project.tree.add_intent(&untracked)?;
-        self.project.plans.forget_content();
+        self.project.source.plans.forget_content();
 
         self.plan()
     }
@@ -296,8 +366,8 @@ impl Call {
             return base_choice::without(evaluate);
         };
         let files = BaseFiles::new(
-            &self.project.link_dir,
-            self.project.record_dir.as_deref(),
+            &self.project.source.link_dir,
+            self.project.source.record_dir.as_deref().ok(),
             kind,
             &request.profile,
         );
@@ -310,9 +380,10 @@ impl Call {
                 Search {
                     tree: &self.project.tree,
                     flake_dir: &self.project.flake_dir,
+                    workspace: self.project.source.workspace.as_deref(),
                     cargo_lock: self.workspace.root.join("Cargo.lock"),
-                    plans: &self.project.plans,
-                    record_root: &self.project.record_root,
+                    plans: &self.project.source.plans,
+                    record_root: &self.project.source.record_root,
                     kind,
                     profile: &request.profile,
                     files,
@@ -328,13 +399,13 @@ impl Call {
 
         request.base = base.cloned();
 
-        let evaluation = Evaluation::new(&self.project.system, &request);
+        let evaluation = Evaluation::new(&self.project.source.attribute, &request);
         let key = recorded_plan::key_of(&self.project.flake_dir, &evaluation);
 
         let kind_and_profile =
             BaseKind::of(self.subcommand).map(|kind| (kind, request.profile.as_str()));
 
-        self.project.plans.evaluate(
+        self.project.source.plans.evaluate(
             &Live::new(&self.project.tree, &self.project.flake_dir),
             &key,
             kind_and_profile,
@@ -361,7 +432,7 @@ impl Call {
 
     fn execute(&self, request: &Request, chosen: Chosen) -> Result<Option<Command>> {
         let chosen = chosen.build_artifacts(
-            &self.project.link_dir,
+            &self.project.source.link_dir,
             self.subcommand,
             &self.parsed.profile,
             |base| self.evaluate(request, base),
@@ -392,16 +463,30 @@ impl Call {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_revision;
+    use std::path::Path;
+
+    use super::{changed_revision, name_in_flake};
     use crate::cli::BaseFlag;
     use crate::request::Base;
     use crate::working_tree::Commit;
+
+    #[test]
+    fn a_workspace_is_named_by_its_directory_below_the_flake() {
+        let name = |root: &str| name_in_flake(Path::new("/r/sub"), Path::new(root));
+
+        assert_eq!(name("/r/sub").as_deref(), Some("."));
+        assert_eq!(name("/r/sub/services/api").as_deref(), Some("services/api"));
+        assert_eq!(name("/r"), None);
+        assert_eq!(name("/r/subject"), None);
+        assert_eq!(name("/r/sub/a\".b.\"c"), None);
+    }
 
     #[test]
     fn changed_sees_only_an_explicit_revision() {
         let revision = Commit::repeating('a');
         let base = BaseFlag::Revision(Base {
             flake: "path:/x?rev=aaa".into(),
+            workspace: None,
             proposed: None,
             revision: revision.clone(),
         });

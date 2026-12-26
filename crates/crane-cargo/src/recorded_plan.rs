@@ -77,22 +77,25 @@ fn recordable(
 }
 
 /// The recorded plans of one call: their file, the answer about unlocked
-/// inputs with the content it was asked for, and the content of the call,
-/// taken once and kept until forgotten.
+/// inputs with the content it was asked for, the content of the call, kept
+/// until forgotten, and the content the flake was asked what it offers for.
 pub(crate) struct RecordedPlans {
     file: PlansFile,
     has_unlocked_input: RefCell<Option<(Content, bool)>>,
     content: RefCell<Option<Option<Content>>>,
+    offered_for: Option<Content>,
 }
 
 impl RecordedPlans {
     /// The plans kept in the record directory `dir`, if the call has one,
-    /// valid for the Nix configuration `config`.
-    pub(crate) fn new(dir: Option<&Path>, config: &str) -> Self {
+    /// valid for the Nix configuration `config`. `content` is the content of the
+    /// call, if one can be taken, from before the flake is asked what it offers.
+    pub(crate) fn new(dir: Option<&Path>, config: &str, content: Option<Content>) -> Self {
         Self {
             file: PlansFile::new(dir, config),
             has_unlocked_input: RefCell::new(None),
-            content: RefCell::new(None),
+            content: RefCell::new(content.clone().map(Some)),
+            offered_for: content,
         }
     }
 
@@ -145,6 +148,7 @@ impl RecordedPlans {
                 },
             );
             let entry = Entry {
+                looked_for_workspaces: self.offered_for.as_ref() == Some(&before),
                 content: before,
                 key: key.clone(),
                 plan: plan.clone(),
@@ -156,23 +160,19 @@ impl RecordedPlans {
         Ok(plan)
     }
 
-    /// Whether a plan of the flake in `flake_dir`, relative to the root, is
-    /// recorded for the content of the call, which means the flake offered
-    /// crane-cargo for that content. The content is taken only when the flake
-    /// has a recorded plan at all.
-    pub(crate) fn holds_plan_for_content(&self, checks: &impl Checks, flake_dir: &Path) -> bool {
-        let entries: Vec<Entry> = self
-            .file
-            .read()
-            .plans
-            .into_iter()
-            .filter(|entry| entry.key.flake_dir == flake_dir)
-            .collect();
-
-        !entries.is_empty()
-            && self
-                .content(checks)
-                .is_some_and(|content| entries.iter().any(|entry| entry.content == content))
+    /// Whether a plan of `attribute` of the flake in `flake_dir`, relative to the
+    /// root, is recorded for the content of the call, which means the flake
+    /// offered that attribute for that content. A plan recorded without looking
+    /// for `workspaces` in the flake does not count.
+    pub(crate) fn holds_plan_for_content(&self, flake_dir: &Path, attribute: &str) -> bool {
+        self.offered_for.as_ref().is_some_and(|content| {
+            self.file.read().plans.iter().any(|entry| {
+                entry.looked_for_workspaces
+                    && entry.key.flake_dir == flake_dir
+                    && entry.key.attribute == attribute
+                    && entry.content == *content
+            })
+        })
     }
 
     /// The recorded tree bases.
@@ -223,12 +223,17 @@ mod tests {
     use super::{Checks, RecordedPlans, recordable};
     use crate::derivation::Derivation;
     use crate::nix::Plan;
+    use crate::plan_record::Entry;
     use crate::plan_record::fixture::{content, entry, found, key, noted, path};
     use crate::working_tree::Content;
 
     fn plans() -> (tempfile::TempDir, RecordedPlans) {
+        plans_for(None)
+    }
+
+    fn plans_for(content: Option<Content>) -> (tempfile::TempDir, RecordedPlans) {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let plans = RecordedPlans::new(Some(&dir.path().join("crane-cargo")), "config");
+        let plans = RecordedPlans::new(Some(&dir.path().join("crane-cargo")), "config", content);
 
         (dir, plans)
     }
@@ -304,44 +309,82 @@ mod tests {
         let (dir, plans) = plans();
         let one = content('1', Some('2'));
         let root = Path::new("");
-        let held = |config: &str, checks: &Fake, flake_dir: &Path| {
-            RecordedPlans::new(Some(&dir.path().join("crane-cargo")), config)
-                .holds_plan_for_content(checks, flake_dir)
+        let held = |config: &str, content: Option<Content>, flake_dir: &Path| {
+            RecordedPlans::new(Some(&dir.path().join("crane-cargo")), config, content)
+                .holds_plan_for_content(flake_dir, &key("e").attribute)
         };
 
-        assert!(!held("config", &Fake::steady(one.clone()), root));
+        assert!(!held("config", Some(one.clone()), root));
 
         plans
             .file
             .keep(entry(one.clone(), "e", Plan::sample()), None);
 
-        assert!(held("config", &Fake::steady(one.clone()), root));
-        assert!(!held("config", &Fake::steady(content('1', None)), root));
-        assert!(!held("config", &Fake::sequence([None]), root));
-        assert!(!held(
-            "config",
-            &Fake::steady(one.clone()),
-            Path::new("sub")
-        ));
-        assert!(!held("other", &Fake::steady(one), root));
+        assert!(held("config", Some(one.clone()), root));
+        assert!(!held("config", Some(content('1', None)), root));
+        assert!(!held("config", None, root));
+        assert!(!held("config", Some(one.clone()), Path::new("sub")));
+        assert!(!held("other", Some(one), root));
     }
 
     #[test]
-    fn the_content_is_taken_once_until_forgotten() {
-        let (_dir, plans) = plans();
+    fn only_a_plan_of_the_attribute_that_looked_for_workspaces_is_held() {
+        let (_dir, plans) = plans_for(Some(content('1', None)));
+        let held = |attribute: &str| plans.holds_plan_for_content(Path::new(""), attribute);
+        let recorded = || entry(content('1', None), "e", Plan::sample());
+        let attribute = key("e").attribute;
+
+        plans.file.keep(recorded(), None);
+
+        assert!(held(&attribute));
+        assert!(!held(".#lib.crane-cargo.x.workspaces.\"tools\".plan"));
+
+        plans.file.keep(
+            Entry {
+                looked_for_workspaces: false,
+                ..recorded()
+            },
+            None,
+        );
+
+        assert!(!held(&attribute));
+    }
+
+    #[test]
+    fn the_content_handed_over_is_used_until_forgotten() {
         let one = content('1', Some('2'));
-        let checks = Fake::sequence([Some(one.clone()), Some(content('1', Some('3')))]);
+        let (_dir, plans) = plans_for(Some(one.clone()));
+        let checks = Fake::steady(content('1', Some('3')));
         let evaluations = Cell::new(0);
 
         plans.file.keep(entry(one, "e", Plan::sample()), None);
 
-        assert!(plans.holds_plan_for_content(&checks, Path::new("")));
         evaluated(&plans, &checks, false, &evaluations).expect("a plan");
         assert_eq!(evaluations.get(), 0);
 
         plans.forget_content();
         evaluated(&plans, &checks, false, &evaluations).expect("a plan");
         assert_eq!(evaluations.get(), 1);
+    }
+
+    #[test]
+    fn only_a_plan_for_the_content_the_flake_was_asked_for_looked_for_workspaces() {
+        let one = content('1', None);
+        let two = content('1', Some('2'));
+        let (_dir, plans) = plans_for(Some(one.clone()));
+        let evaluations = Cell::new(0);
+        let recorded = || {
+            let entry = plans.file.read().plans.remove(0);
+
+            (entry.content, entry.looked_for_workspaces)
+        };
+
+        evaluated(&plans, &Fake::steady(one.clone()), false, &evaluations).expect("a plan");
+        assert_eq!(recorded(), (one, true));
+
+        plans.forget_content();
+        evaluated(&plans, &Fake::steady(two.clone()), false, &evaluations).expect("a plan");
+        assert_eq!(recorded(), (two, false));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, PercentEncode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, PercentEncode, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::derivation::Derivation;
@@ -130,8 +130,8 @@ pub(crate) struct Evaluation {
 }
 
 impl Evaluation {
-    /// The evaluation of the plan of `request` for `system`.
-    pub(crate) fn new(system: &str, request: &Request) -> Self {
+    /// The evaluation of `attribute`, which holds the plan, for `request`.
+    pub(crate) fn new(attribute: &str, request: &Request) -> Self {
         let mut unproposed = request.clone();
 
         if let Some(base) = &mut unproposed.base {
@@ -139,7 +139,7 @@ impl Evaluation {
         }
 
         Self {
-            attribute: format!(".#{CRANE_CARGO}.{system}.plan"),
+            attribute: attribute.to_owned(),
             expression: apply_expression(request),
             key_expression: apply_expression(&unproposed),
         }
@@ -216,6 +216,19 @@ impl Plan {
 
         Ok(())
     }
+}
+
+/// The flake attribute that holds the plan for `system`: that of the entry
+/// `workspace` under `workspaces`, or else the top-level one.
+pub(crate) fn plan_attribute(system: &str, workspace: Option<&str>) -> String {
+    let entry = workspace.map_or_else(String::new, |workspace| {
+        format!(
+            ".workspaces.\"{}\"",
+            utf8_percent_encode(workspace, ENCODED_IN_PATH)
+        )
+    });
+
+    format!(".#{CRANE_CARGO}.{system}{entry}.plan")
 }
 
 fn escape_string(text: &str) -> String {
@@ -318,30 +331,43 @@ fn any_dirty_input(metadata: &serde_json::Value) -> Option<bool> {
 }
 
 /// Whether a flake offers crane-cargo for a system.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Offer {
-    /// The flake offers crane-cargo for the system.
-    Offered,
+    /// The flake offers crane-cargo for the system, with the names under its
+    /// `workspaces` if it has that attribute.
+    Offered { workspaces: Option<Vec<String>> },
     /// The flake offers no crane-cargo for the system.
     NotOffered,
     /// The flake does not evaluate; the text says so in one line.
     Unevaluated(String),
 }
 
-/// Whether the flake in `dir` offers crane-cargo for `system`.
+/// Whether the flake in `dir` offers crane-cargo for `system`, and for which
+/// Cargo workspaces.
 ///
 /// # Errors
 ///
-/// Fails when nix cannot start or its answer cannot be read.
+/// Fails when nix cannot start or its answer cannot be read, and with nix's
+/// error when the flake offers crane-cargo but what it offers does not evaluate.
 pub(crate) fn offer(dir: &Path, system: &str) -> Result<Offer> {
-    let output = process::output(
-        Command::new("nix")
-            .current_dir(dir)
-            .args(["eval", "--json", "--no-write-lock-file", ".#.", "--apply"])
-            .arg(format!(
-                "flake: (flake.{CRANE_CARGO} or {{ }}) ? \"{}\"",
-                escape_string(system)
-            )),
-    )?;
+    let system = escape_string(system);
+    let answer = process::stdout(&mut on_flake(
+        dir,
+        &format!(
+            "flake: let systems = flake.{CRANE_CARGO} or {{ }}; offered = systems.\"{system}\"; in \
+             if systems ? \"{system}\" then {{ workspaces = \
+             if offered ? workspaces then builtins.attrNames offered.workspaces else null; }} \
+             else null"
+        ),
+    ));
+    let error = match answer {
+        Ok(answer) => return read_offer(&answer),
+        Err(error) => error,
+    };
+    let output = process::output(&mut on_flake(
+        dir,
+        &format!("flake: (flake.{CRANE_CARGO} or {{ }}) ? \"{system}\""),
+    ))?;
 
     if !output.status.success() {
         return Ok(Offer::Unevaluated(unevaluated(dir, &output.stderr)));
@@ -350,11 +376,36 @@ pub(crate) fn offer(dir: &Path, system: &str) -> Result<Offer> {
     let offered: bool =
         serde_json::from_slice(&output.stdout).context("cannot read what the flake offers")?;
 
-    Ok(if offered {
-        Offer::Offered
+    if offered {
+        Err(error)
     } else {
-        Offer::NotOffered
-    })
+        Ok(Offer::NotOffered)
+    }
+}
+
+fn on_flake(dir: &Path, function: &str) -> Command {
+    let mut command = Command::new("nix");
+
+    command
+        .current_dir(dir)
+        .args(["eval", "--json", "--no-write-lock-file", ".#.", "--apply"])
+        .arg(function);
+
+    command
+}
+
+fn read_offer(answer: &[u8]) -> Result<Offer> {
+    #[derive(Deserialize)]
+    struct Offered {
+        workspaces: Option<Vec<String>>,
+    }
+
+    let offered: Option<Offered> =
+        serde_json::from_slice(answer).context("cannot read what the flake offers")?;
+
+    Ok(offered.map_or(Offer::NotOffered, |offered| Offer::Offered {
+        workspaces: offered.workspaces,
+    }))
 }
 
 fn unevaluated(dir: &Path, stderr: &[u8]) -> String {
@@ -383,8 +434,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Evaluation, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
-        flake_reference, flake_url, remember_valid, request_expression, system_in, unevaluated,
+        Evaluation, Offer, Plan, REASON_LIMIT, any_dirty_input, apply_expression, escape_string,
+        flake_reference, flake_url, plan_attribute, read_offer, remember_valid, request_expression,
+        system_in, unevaluated,
     };
     use crate::derivation::Derivation;
     use crate::request::{Base, Request, Subcommand};
@@ -395,6 +447,7 @@ mod tests {
 
         request.base = Some(Base {
             flake: "git+file:///r?rev=1".into(),
+            workspace: None,
             proposed: None,
             revision: Commit::repeating('1'),
         });
@@ -414,8 +467,8 @@ mod tests {
 
         let json = |request: &Request| serde_json::to_value(request).expect("a request serialises");
         let (plain_evaluation, proposing_evaluation) = (
-            Evaluation::new("x86_64-linux", &plain),
-            Evaluation::new("x86_64-linux", &proposing),
+            Evaluation::new(".#plan", &plain),
+            Evaluation::new(".#plan", &proposing),
         );
 
         assert_eq!(json(&plain)["base"].get("proposed"), None);
@@ -426,6 +479,27 @@ mod tests {
             proposing_evaluation.key_expression
         );
         assert_eq!(plain_evaluation.key_expression, plain_evaluation.expression);
+    }
+
+    #[test]
+    fn the_plan_attribute_names_the_entry_of_a_workspace_encoded_for_a_flake_fragment() {
+        for (workspace, attribute) in [
+            (None, ".#lib.crane-cargo.x86_64-linux.plan"),
+            (
+                Some("."),
+                r##".#lib.crane-cargo.x86_64-linux.workspaces.".".plan"##,
+            ),
+            (
+                Some("services/api"),
+                r##".#lib.crane-cargo.x86_64-linux.workspaces."services/api".plan"##,
+            ),
+            (
+                Some("a b/c^d%\u{fc}#"),
+                r##".#lib.crane-cargo.x86_64-linux.workspaces."a%20b/c%5Ed%25%C3%BC%23".plan"##,
+            ),
+        ] {
+            assert_eq!(plan_attribute("x86_64-linux", workspace), attribute);
+        }
     }
 
     #[test]
@@ -521,6 +595,24 @@ mod tests {
             ),
             "git+file:///tmp/a%FF%7Fb"
         );
+    }
+
+    #[test]
+    fn the_offer_holds_the_names_of_the_workspaces_only_when_the_flake_has_some() {
+        let read = |answer: &str| read_offer(answer.as_bytes()).expect("an offer");
+
+        assert_eq!(read("null"), Offer::NotOffered);
+        assert_eq!(
+            read(r#"{"workspaces":null}"#),
+            Offer::Offered { workspaces: None }
+        );
+        assert_eq!(
+            read(r#"{"workspaces":["services/api","tools"]}"#),
+            Offer::Offered {
+                workspaces: Some(vec!["services/api".into(), "tools".into()])
+            }
+        );
+        assert!(read_offer(b"true").is_err());
     }
 
     #[test]

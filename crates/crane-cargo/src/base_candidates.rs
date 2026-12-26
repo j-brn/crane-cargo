@@ -54,6 +54,9 @@ struct Order<O> {
 pub(crate) struct Search<'a> {
     pub(crate) tree: &'a WorkingTree,
     pub(crate) flake_dir: &'a FlakeDir,
+    /// The name under `workspaces` of the call's Cargo workspace, when the
+    /// flake's entry there gives the bases.
+    pub(crate) workspace: Option<&'a str>,
     /// The `Cargo.lock` of the workspace.
     pub(crate) cargo_lock: PathBuf,
     pub(crate) plans: &'a RecordedPlans,
@@ -145,7 +148,12 @@ impl Search<'_> {
                 Ok(())
             },
             |candidate| {
-                let base = base_at(&url, &candidate.revision, candidate.proposed.as_ref());
+                let base = base_at(
+                    &url,
+                    self.workspace,
+                    &candidate.revision,
+                    candidate.proposed.as_ref(),
+                );
 
                 match evaluate(Some(&base)) {
                     Ok(plan) if plan.workspace_base => Ok(plan),
@@ -158,11 +166,18 @@ impl Search<'_> {
     }
 }
 
-/// The base of `revision` at the flake `url`, with `proposed` as the derivation
-/// it is expected to have.
-pub(crate) fn base_at(url: &str, revision: &Commit, proposed: Option<&Derivation>) -> Base {
+/// The base of `revision` at the flake `url`, from the entry of `workspace` under
+/// `workspaces` if there is one, with `proposed` as the derivation it is expected
+/// to have.
+pub(crate) fn base_at(
+    url: &str,
+    workspace: Option<&str>,
+    revision: &Commit,
+    proposed: Option<&Derivation>,
+) -> Base {
     Base {
         flake: nix::flake_reference(url, revision.as_str()),
+        workspace: workspace.map(ToOwned::to_owned),
         proposed: proposed.cloned(),
         revision: revision.clone(),
     }

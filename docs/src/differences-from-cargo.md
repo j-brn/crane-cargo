@@ -5,7 +5,7 @@
 - A call with a rejected flag runs the real cargo, which compiles natively into `target/`. So does a global flag before the subcommand, as in `cargo -q build`.
 - `+toolchain` is passed to the real cargo, which fails on it unless that cargo is a rustup proxy.
 - Cargo's `[alias]` configuration is not read. A user alias such as `ci = "test"` is an unknown subcommand, so the real cargo expands it and runs natively. An alias that redefines `b`, `c`, `d`, `r` or `t` is ignored, since crane-cargo's own short form wins.
-- A second cargo workspace below a crane-cargo flake is built as the flake's workspace.
+- A second cargo workspace below a crane-cargo flake is built as the flake's workspace when the flake offers no `workspaces`. See [Several Cargo workspaces](getting-started.md#several-cargo-workspaces).
 
 ## Arguments and output
 
@@ -38,6 +38,7 @@
 - `test --workspace --exclude x` still compiles `x` and its tests.
 - `test` with cargo arguments and no selection tests the whole workspace, also where `default-members` is set. A call with a feature flag goes to cargo as written, so cargo's default members apply there.
 - The root package directory of a workspace with further members counts as a member directory. `test` and `test --changed` there cover the root package only, as cargo does.
+- In a flake with several Cargo workspaces, `test --changed` runs all tests of a workspace when a file outside that workspace changed, since a file outside every member counts as a change to the whole workspace.
 - `cargo test -p x` runs the doctests of `x`; see [the command](command.md#selection-under-test) for when crane-cargo skips them.
 
 ## Bases

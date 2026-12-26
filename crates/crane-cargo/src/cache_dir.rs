@@ -38,35 +38,39 @@ pub(crate) fn cache_dirs(
 /// the repository, so that a record planted there is never used.
 pub(crate) struct RecordRoot {
     root: Option<PathBuf>,
+    part: PathBuf,
 }
 
 impl RecordRoot {
-    /// The record root in the preferred cache directory of the user.
-    pub(crate) fn of_user() -> Self {
-        Self::of(&|name| env::var_os(name))
+    /// The record root in the preferred cache directory of the user, in which a
+    /// record directory ends in `part`, a relative path, empty for none.
+    pub(crate) fn of_user(part: &Path) -> Self {
+        Self::of(&|name| env::var_os(name), part)
     }
 
-    fn of(variable: &dyn Fn(&str) -> Option<OsString>) -> Self {
+    fn of(variable: &dyn Fn(&str) -> Option<OsString>, part: &Path) -> Self {
         Self {
             root: cache_dirs(variable)
                 .next()
                 .map(|cache| cache.join(DIR_NAME).join("records")),
+            part: part.to_owned(),
         }
     }
 
-    /// The record directory of `git_dir`, which repeats its path, whether or not
-    /// it exists.
+    /// The record directory of `git_dir`, which repeats its path and ends in
+    /// the part of this root, whether or not it exists.
     ///
     /// # Errors
     ///
     /// Fails without a cache directory, and when `git_dir` is not an absolute
-    /// path free of `..`.
+    /// path or it or the part has a `..`.
     pub(crate) fn dir(&self, git_dir: &Path) -> Result<PathBuf> {
         let root = self
             .root
             .as_ref()
             .context("XDG_CACHE_HOME and HOME name no absolute directory")?;
-        let mut components = git_dir.components();
+        let dir = git_dir.join(&self.part);
+        let mut components = dir.components();
         let absolute = components.next() == Some(Component::RootDir);
         let below = components.as_path();
 
@@ -74,7 +78,7 @@ impl RecordRoot {
         if !absolute || !components.all(|part| matches!(part, Component::Normal(_))) {
             bail!(
                 "the git directory {} is not an absolute path without `..`",
-                git_dir.display()
+                dir.display()
             );
         }
 
@@ -121,7 +125,7 @@ mod tests {
 
     #[test]
     fn a_record_directory_repeats_the_git_directory_below_the_records() {
-        let root = RecordRoot::of(&variables(Some("/cache"), None));
+        let root = RecordRoot::of(&variables(Some("/cache"), None), Path::new(""));
 
         assert_eq!(
             root.dir(Path::new("/work/.git")).ok(),
@@ -130,14 +134,31 @@ mod tests {
     }
 
     #[test]
+    fn a_record_directory_ends_in_the_part_of_its_root() {
+        let dir = |part| {
+            RecordRoot::of(&variables(Some("/cache"), None), Path::new(part))
+                .dir(Path::new("/work/.git/worktrees/side"))
+                .ok()
+        };
+
+        assert_eq!(
+            dir("workspaces/services/api"),
+            Some(PathBuf::from(
+                "/cache/crane-cargo/records/work/.git/worktrees/side/workspaces/services/api"
+            ))
+        );
+        assert_eq!(dir("workspaces/../../side"), None);
+    }
+
+    #[test]
     fn there_is_no_record_directory_for_a_path_that_could_lead_elsewhere() {
-        let root = RecordRoot::of(&variables(Some("/cache"), None));
+        let root = RecordRoot::of(&variables(Some("/cache"), None), Path::new(""));
 
         for git_dir in ["/work/../../etc", "/..", "work/.git", "../.git", ""] {
             assert!(root.dir(Path::new(git_dir)).is_err(), "{git_dir}");
         }
 
-        let none = RecordRoot::of(&variables(Some("cache"), None));
+        let none = RecordRoot::of(&variables(Some("cache"), None), Path::new(""));
 
         assert!(none.dir(Path::new("/work/.git")).is_err());
     }

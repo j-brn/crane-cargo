@@ -1,4 +1,4 @@
-//! End-to-end tests of the `crane-cargo` binary on the fixture workspace.
+//! End-to-end tests of the `crane-cargo` binary on the fixture workspaces.
 //!
 //! Every test is ignored by default. Run them with `cargo nextest run
 //! --run-ignored all` inside the dev shell. They need a running Nix daemon with
@@ -15,6 +15,7 @@ mod package_base;
 mod recorded_plan;
 mod run;
 mod support;
+mod workspaces;
 
 use std::fs;
 use std::process::Command;

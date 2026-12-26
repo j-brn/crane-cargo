@@ -32,11 +32,16 @@ pub(crate) struct Key {
 
 /// A recorded plan with the content of the working tree it was evaluated for.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Entry {
     pub(crate) content: Content,
     #[serde(flatten)]
     pub(crate) key: Key,
     pub(crate) plan: Plan,
+    /// Whether the flake was asked for its `workspaces` with this content before
+    /// the plan was recorded. Older versions did not ask and wrote no such field.
+    #[serde(default)]
+    pub(crate) looked_for_workspaces: bool,
 }
 
 /// What the file holds: the entries, newest first, and the tree bases.
@@ -152,6 +157,7 @@ pub(crate) mod fixture {
             content,
             key: key(expression),
             plan,
+            looked_for_workspaces: true,
         }
     }
 
@@ -328,8 +334,32 @@ mod tests {
 
         assert_eq!(
             names,
-            ["attribute", "content", "expression", "flakeDir", "plan"]
+            [
+                "attribute",
+                "content",
+                "expression",
+                "flakeDir",
+                "lookedForWorkspaces",
+                "plan"
+            ]
         );
         assert_eq!(written["flakeDir"], "");
+    }
+
+    #[test]
+    fn an_entry_that_does_not_say_it_looked_for_workspaces_is_still_found() {
+        let (_dir, plans) = plans();
+        let one = content('1', None);
+
+        plans.keep(entry(one.clone(), "e", Plan::sample()), None);
+
+        let text = fs::read_to_string(path(&plans)).expect("read the file");
+        let older = text.replace(",\"lookedForWorkspaces\":true", "");
+
+        assert_ne!(older, text);
+        fs::write(path(&plans), older).expect("write the file");
+
+        assert!(!plans.read().plans[0].looked_for_workspaces);
+        assert!(found(&plans, &one, &key("e")).is_some());
     }
 }

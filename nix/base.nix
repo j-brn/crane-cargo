@@ -11,11 +11,12 @@ in
   /**
     The derivation a request's `base` names, the derivation path proposed for
     it and notes for the user: `null`, a base derivation, or
-    `{ flake = ref; proposed = path; }` with `proposed` optional, whose
-    `lib.crane-cargo.<system>.bases` gives the base of `subcommand`
-    in `profile`. A flake without that attribute names no base. Returns
-    `{ candidate; proposed; notes; }`, where `proposed` is null unless the
-    request proposes a path.
+    `{ flake = ref; workspace = directory; proposed = path; }` with `workspace`
+    and `proposed` optional, whose `lib.crane-cargo.<system>.bases`, or
+    `lib.crane-cargo.<system>.workspaces.<workspace>.bases` with `workspace`,
+    gives the base of `subcommand` in `profile`. A flake without that attribute
+    names no base. Returns `{ candidate; proposed; notes; }`, where `proposed`
+    is null unless the request proposes a path.
   */
   candidate =
     {
@@ -24,15 +25,20 @@ in
       profile,
     }:
     let
+      offered = (builtins.getFlake base.flake).lib.crane-cargo.${pkgs.stdenv.hostPlatform.system} or { };
       bases =
-        (builtins.getFlake base.flake).lib.crane-cargo.${pkgs.stdenv.hostPlatform.system}.bases or null;
+        if base ? workspace then
+          offered.workspaces.${base.workspace}.bases or null
+        else
+          offered.bases or null;
+      forWorkspace = lib.optionalString (base ? workspace) " for the workspace ${base.workspace}";
       fromFlake =
         if bases == null then
           {
             candidate = null;
             proposed = null;
             notes = [
-              "crane-cargo: ${base.flake} offers no crane-cargo bases; the run inherits the dependency base"
+              "crane-cargo: ${base.flake} offers no crane-cargo bases${forWorkspace}; the run inherits the dependency base"
             ];
           }
         else
@@ -49,9 +55,9 @@ in
         notes = [ ];
       }
     else
-      lib.throwIfNot (
-        base ? flake
-      ) "crane-cargo: a base is null, a derivation or { flake = ref; proposed = path; }" fromFlake;
+      lib.throwIfNot (base ? flake)
+        "crane-cargo: a base is null, a derivation or { flake = ref; workspace = directory; proposed = path; }"
+        fromFlake;
 
   /**
     Chooses the base of a run. The workspace base `candidate` is accepted when

@@ -42,7 +42,8 @@ pub(crate) enum Reason {
     TopLevel,
     /// The working directory is in no crane-cargo project: no git work tree,
     /// no `flake.nix` up to its top level, or a flake that offers no
-    /// crane-cargo for this system or does not evaluate.
+    /// crane-cargo for this system, offers only other Cargo workspaces or does
+    /// not evaluate.
     NotAProject,
     /// A cargo argument this program rejects, such as a flag with no effect
     /// outside the sandbox.

@@ -54,11 +54,14 @@ impl Serialize for Subcommand {
     }
 }
 
-/// The workspace base of a revision: the revision, its locked flake reference
-/// and, when known, the derivation path proposed as that base.
+/// The workspace base of a revision: the revision, its locked flake reference,
+/// the name under `workspaces` when the flake's entry there gives the base and,
+/// when known, the derivation path proposed as that base.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Base {
     pub(crate) flake: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) proposed: Option<Derivation>,
     #[serde(skip)]
@@ -105,7 +108,10 @@ pub(crate) fn is_name(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, Subcommand, is_name};
+    use serde_json::json;
+
+    use super::{Base, Request, Subcommand, is_name};
+    use crate::working_tree::Commit;
 
     #[test]
     fn names_are_words() {
@@ -115,6 +121,25 @@ mod tests {
         assert!(!is_name("a/b"));
         assert!(!is_name(".."));
         assert!(!is_name("a b"));
+    }
+
+    #[test]
+    fn a_base_names_its_workspace_only_when_it_has_one() {
+        let base = |workspace: Option<&str>| {
+            serde_json::to_value(Base {
+                flake: "git+file:///r?rev=1".into(),
+                workspace: workspace.map(Into::into),
+                proposed: None,
+                revision: Commit::repeating('1'),
+            })
+            .expect("a base serialises")
+        };
+
+        assert_eq!(base(None), json!({"flake": "git+file:///r?rev=1"}));
+        assert_eq!(
+            base(Some("services/api")),
+            json!({"flake": "git+file:///r?rev=1", "workspace": "services/api"})
+        );
     }
 
     #[test]

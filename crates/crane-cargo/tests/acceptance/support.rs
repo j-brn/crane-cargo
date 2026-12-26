@@ -156,7 +156,7 @@ impl Outcome {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("create directory");
     for entry in fs::read_dir(from).expect("read directory") {
         let entry = entry.expect("directory entry");
@@ -404,12 +404,25 @@ pub(crate) fn call_as_cargo_without_in(
 }
 
 impl Repo {
+    /// The fixture whose flake offers the Cargo workspaces `tools` and
+    /// `services/api` under `workspaces` and holds a third one, `unlisted`.
+    pub(crate) fn with_workspaces() -> Self {
+        let repo = Self::copied_from("tests/workspaces");
+        repo.lock();
+
+        repo
+    }
+
     pub(crate) fn unlocked() -> Self {
+        Self::copied_from("tests/fixture")
+    }
+
+    fn copied_from(fixture: &str) -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
         let root = dir.path().join("repository");
 
         fs::create_dir(dir.path().join(CACHE)).expect("create directory");
-        copy_tree(&Path::new(LIBRARY).join("tests/fixture"), &root);
+        copy_tree(&Path::new(LIBRARY).join(fixture), &root);
 
         let library = tempfile::tempdir().expect("temporary directory");
         copy_tracked_files(Path::new(LIBRARY), library.path());
